@@ -186,7 +186,7 @@ class BartNERPipe(Pipe):
         word_bpes = [[self.tokenizer.bos_token_id]]
         first = []  # 用来取每个word第一个bpe
         cur_bpe_len = 1
-        matches = re.findall(r'「(.*?) (.*?)」', words)
+        matches = re.findall(r'「([^「」]+) ([^「」 ]+)」', words)   # the type is the last word of one 「…」
         for word, ner_category in matches:
             bpes = title_seg.rag_bpes(word, self.tokenizer)
             bpes = self.tokenizer.convert_tokens_to_ids(bpes)
