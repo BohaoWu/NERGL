@@ -12,29 +12,49 @@ import data_processing.config as config
 
 
 def mask_iamge(image_feature):
-    mask = image_feature.sum(dim=-1).gt(0)
-    return mask
+    """True for the candidate regions of a print, False for the padding rows.
+
+    data_pipe fills the rows after the last candidate region with zeros, so a region is real when its
+    row is not all zero. The sign of the feature sum is no test: the features of Grounding DINO and
+    many of CLIP sum below zero."""
+    return image_feature.ne(0).any(dim=-1)
+
+
+def pack_rag_title(rag_tokens, rag_seq_len, src_tokens, src_seq_len, pad_token_id):
+    """[LLM output; title] for each print, with the padding after both.
+
+    The two fields come padded to their own batch maximum. Concatenating them as they are would put
+    padding between the LLM output and the title, so the position of every title token, and its position
+    embedding, would depend on the longest LLM output in the batch. Here the title of print i starts at
+    position rag_seq_len[i]. Returns the tokens and the mask of the real positions."""
+    bsz = src_tokens.size(0)
+    total = rag_seq_len + src_seq_len
+    pos = torch.arange(int(total.max()), device=src_tokens.device).unsqueeze(0).expand(bsz, -1)
+    r = rag_seq_len.unsqueeze(1)
+    in_rag = pos < r
+    in_src = (pos >= r) & (pos < total.unsqueeze(1))
+    rag_part = rag_tokens.gather(1, pos.clamp(max=rag_tokens.size(1) - 1))
+    src_part = src_tokens.gather(1, (pos - r).clamp(min=0, max=src_tokens.size(1) - 1))
+    tokens = torch.where(in_rag, rag_part, torch.where(in_src, src_part, torch.full_like(pos, pad_token_id)))
+    return tokens, in_rag | in_src
+
 
 class FBartEncoder(Seq2SeqEncoder):
-    def __init__(self, encoder):
+    def __init__(self, encoder, pad_token_id):
         super().__init__()
         assert isinstance(encoder, BartEncoder)
         self.bart_encoder = encoder
+        self.pad_token_id = pad_token_id   # fills the positions after [LLM; title]; they are masked
 
     def forward(self, src_tokens, image_feature, rag_tokens, src_seq_len, rag_seq_len):
         if config.switch_rag:
-            # Add mask of RAG information
-            input_tokens = torch.cat([rag_tokens, src_tokens], dim=1)
-            src_mask = seq_len_to_mask(src_seq_len, max_len=src_tokens.size(1))
-            rag_mask = seq_len_to_mask(rag_seq_len, max_len=rag_tokens.size(1))
-            mask = torch.cat([rag_mask, src_mask], dim=1)
+            # the LLM output, then the title, then the padding (pack_rag_title)
+            input_tokens, mask = pack_rag_title(rag_tokens, rag_seq_len, src_tokens, src_seq_len, self.pad_token_id)
         else:
             mask = seq_len_to_mask(src_seq_len, max_len=src_tokens.size(1))
-            image_mask = mask_iamge(image_feature)  
             input_tokens = src_tokens
-        
 
-        image_mask = mask_iamge(image_feature)    
+        image_mask = mask_iamge(image_feature)
         img_feat_, dict = self.bart_encoder(
             input_ids=input_tokens,
             image_feature=image_feature,
@@ -135,13 +155,13 @@ class FBartDecoder(Seq2SeqDecoder):
 
         if first is not None:
             mask = first.eq(0)  # padding, read off the unshifted index
-            # The encoder is fed the knowledge stream followed by the title, so a
-            # title position sits that many places further along the encoder
-            # output. state.src_tokens above holds the title alone and is indexed
+            # The encoder is fed the knowledge stream of each print followed by its title
+            # (pack_rag_title), so a title position sits rag_seq_len places further along
+            # the encoder output. state.src_tokens above holds the title alone and is indexed
             # directly, which is why only this gather needs the shift.
             gather_at = first
             if config.switch_rag and state.rag_tokens is not None:
-                gather_at = first + state.rag_tokens.size(1)
+                gather_at = first + state.rag_seq_len.unsqueeze(1)
             src_outputs = src_outputs.gather(
                 index=gather_at.unsqueeze(2).repeat(1, 1, src_outputs.size(-1)), dim=1)
         else:
@@ -249,13 +269,13 @@ class CaGFBartDecoder(FBartDecoder):
 
         if first is not None:
             mask = first.eq(0)  # padding, read off the unshifted index
-            # The encoder is fed the knowledge stream followed by the title, so a
-            # title position sits that many places further along the encoder
-            # output. state.src_tokens above holds the title alone and is indexed
+            # The encoder is fed the knowledge stream of each print followed by its title
+            # (pack_rag_title), so a title position sits rag_seq_len places further along
+            # the encoder output. state.src_tokens above holds the title alone and is indexed
             # directly, which is why only this gather needs the shift.
             gather_at = first
             if config.switch_rag and state.rag_tokens is not None:
-                gather_at = first + state.rag_tokens.size(1)
+                gather_at = first + state.rag_seq_len.unsqueeze(1)
             src_outputs = src_outputs.gather(
                 index=gather_at.unsqueeze(2).repeat(1, 1, src_outputs.size(-1)), dim=1)
         else:
@@ -313,6 +333,9 @@ class BartSeq2SeqModel(Seq2SeqModel):
         _tokenizer = AutoTokenizer.from_pretrained(bart_model)
         added_tokens = list(tokenizer.added_tokens_encoder.keys()) if hasattr(tokenizer, 'added_tokens_encoder') else getattr(tokenizer, 'unique_no_split_tokens', [])
         for token in added_tokens:
+            if token == '<<uncovered region>>':
+                # UNCOVERED_TAG=1: starts below as a copy of <<no region>>, the label it replaces
+                continue
             if token[:2] == '<<':  # 特殊字符
                 # check index
                 index = tokenizer.convert_tokens_to_ids(tokenizer.tokenize(token))
@@ -323,14 +346,22 @@ class BartSeq2SeqModel(Seq2SeqModel):
                 assert index>=num_tokens, (index, num_tokens, token) 
                 # indexs is tokenized type of NE, and transform it into tokens of subword
                 indexes = _tokenizer.convert_tokens_to_ids(_tokenizer.tokenize(token[2:-2])) 
-                embed = model.encoder.embed_tokens.weight.data[indexes[0]]  
+                # a copy: the row is a view, and the lines below would otherwise write into the pretrained
+                # embedding of the first sub-word of the name (for the region tags, the bare '▁' of the titles)
+                embed = model.encoder.embed_tokens.weight.data[indexes[0]].clone()
                 for i in indexes[1:]:
                     embed += model.decoder.embed_tokens.weight.data[i]
                 embed /= len(indexes)   
-                # embed is an normilizated vector, which is the 
-                model.decoder.embed_tokens.weight.data[index] = embed  
+                # embed is an normilizated vector, which is the
+                model.decoder.embed_tokens.weight.data[index] = embed
+        if '<<uncovered region>>' in added_tokens:
+            # the tag that replaces <<no region>> for depicted entities without a covering candidate
+            # starts from the embedding of <<no region>>
+            new_id = tokenizer.convert_tokens_to_ids('<<uncovered region>>')
+            old_id = tokenizer.convert_tokens_to_ids('<<no region>>')
+            model.decoder.embed_tokens.weight.data[new_id] = model.decoder.embed_tokens.weight.data[old_id].clone()
 
-        encoder = FBartEncoder(encoder)
+        encoder = FBartEncoder(encoder, pad_token_id=tokenizer.pad_token_id)
         if decoder_type is None:
             decoder = FBartDecoder(decoder, pad_token_id=tokenizer.pad_token_id, label_ids=label_ids, box_num =box_num)  # label_ids是"<<actor>>"在_tokenizer中的id，在原词表之后
         elif decoder_type == 'avg_score':
@@ -347,8 +378,9 @@ class BartSeq2SeqModel(Seq2SeqModel):
     def prepare_state(self, src_tokens, image_feature,rag_tokens,src_seq_len=None, first=None, tgt_seq_len=None, rag_seq_len=None):
         img_feat_, encoder_outputs, encoder_mask, hidden_states = self.encoder(src_tokens,image_feature,rag_tokens, src_seq_len, rag_seq_len)
         src_embed_outputs = hidden_states[0]
-        state = BartState(encoder_outputs, encoder_mask, src_tokens, rag_tokens, first, src_embed_outputs)
-        # BartState 包括: src_tokens, rag_tokens, first, src_embed_outputs
+        state = BartState(encoder_outputs, encoder_mask, src_tokens, rag_tokens, first, src_embed_outputs,
+                          rag_seq_len=rag_seq_len)
+        # BartState 包括: src_tokens, rag_tokens, first, src_embed_outputs, rag_seq_len
         return img_feat_, state
 
     def forward(self, src_tokens,image_feature, tgt_tokens, rag_tokens, src_seq_len, tgt_seq_len, rag_seq_len, first):
@@ -372,11 +404,12 @@ class BartSeq2SeqModel(Seq2SeqModel):
 
 
 class BartState(State):
-    def __init__(self, encoder_output, encoder_mask, src_tokens, rag_tokens, first, src_embed_outputs):
+    def __init__(self, encoder_output, encoder_mask, src_tokens, rag_tokens, first, src_embed_outputs, rag_seq_len=None):
         super().__init__(encoder_output, encoder_mask)
         self.past_key_values = None
         self.src_tokens = src_tokens
         self.rag_tokens = rag_tokens
+        self.rag_seq_len = rag_seq_len   # where the title of each print starts in the encoder input
         self.first = first
         self.src_embed_outputs = src_embed_outputs
 
@@ -384,6 +417,8 @@ class BartState(State):
         super().reorder_state(indices)
         self.src_tokens = self._reorder_state(self.src_tokens, indices)
         self.rag_tokens = self._reorder_state(self.rag_tokens, indices)
+        if self.rag_seq_len is not None:
+            self.rag_seq_len = self._reorder_state(self.rag_seq_len, indices)
         if self.first is not None:
             self.first = self._reorder_state(self.first, indices)
         self.src_embed_outputs = self._reorder_state(self.src_embed_outputs, indices)

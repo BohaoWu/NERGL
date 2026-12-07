@@ -10,13 +10,15 @@ that contains it recovers the original characters instead.
 """
 import bisect
 
+from model.title_seg import unit_bpes, surface
+
 
 def word_cum_lens(words, tokenizer):
     """BPE start offset of every word, matching data_pipe.get_tokens_from_words"""
     cum, n = [], 1  # position 0 holds the bos token
     for w in words:
         cum.append(n)
-        n += len(tokenizer.tokenize(w))
+        n += len(unit_bpes(w, tokenizer))
     cum.append(n)
     return cum
 
@@ -27,6 +29,11 @@ def span_text(indices, words, cum, word_start_index):
         pos = kk - word_start_index
         w = bisect.bisect_right(cum, pos) - 1
         if 0 <= w < len(words) and w != last:
-            out.append(words[w])
+            out.append(surface(words[w]))   # a unit of the word-segmented input without its '▁'
             last = w
     return "".join(out)
+
+
+def title_text(words):
+    """the title line of a prediction dump"""
+    return "".join(surface(w) for w in words)

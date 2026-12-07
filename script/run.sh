@@ -124,8 +124,9 @@ job_text() {    # bert|bertcrf fold seed gpu
     [ -f $OUT ] && { echo "skip $NAME"; return; }
     local CRF=""; [ $T = bertcrf ] && CRF=--crf
     echo "[$(date +%H:%M:%S)] START $NAME GPU$G"
+    # --max_len 180, as in the MAF, HVPNeT and MKGformer ports: at 128 the longest titles are cut
     CUDA_VISIBLE_DEVICES=$G python3 $BASELINE_DIR/text/run_text_baselines.py \
-        --epochs 10 --seed $S $CRF --txt_dir $U/cv/fold$K --out $OUT \
+        --epochs 10 --seed $S $CRF --max_len 180 --txt_dir $U/cv/fold$K --out $OUT \
         > $LOG_DIR/train/train_$NAME.log 2>&1
     echo "[$(date +%H:%M:%S)] END $NAME"
 }
@@ -156,7 +157,7 @@ job_llm() {     # model
 JOBS=()
 case $TASK in
     nergl|proposers|nollm)
-        PREFIX=nergl; RAGM=1
+        PREFIX=${NERGL_PREFIX:-nergl}; RAGM=1     # NERGL_PREFIX names a run with another KNOWLEDGE_FILE
         [ $TASK = nollm ] && { PREFIX=nollm; RAGM=0; }   # RAG_METHOD 0: empty knowledge stream
         [ $TASK != proposers ] && { : ${EPOCHS:=50}; : ${PROPOSERS:=vinvl}; }
         [ $TASK = proposers ] && { : ${EPOCHS:=30}; : ${PROPOSERS:=all}; }

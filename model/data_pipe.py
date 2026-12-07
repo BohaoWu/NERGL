@@ -43,6 +43,7 @@ import torchvision
 
 import data_processing.config as config
 import data_processing.gpt_request as gpt_request
+from model import title_seg
 
 
 class BartNERPipe(Pipe):
@@ -118,6 +119,9 @@ class BartNERPipe(Pipe):
         mapping['役者'] = new_entity_type_2
         mapping['替名'] = new_entity_type_3
         mapping['演目'] = new_entity_type_4
+        if config.uncovered_tag:
+            # placed after the types, so that the ids of the other tags do not change
+            mapping['2'] = '<<uncovered region>>'
         self.mapping = mapping
         
 
@@ -163,8 +167,7 @@ class BartNERPipe(Pipe):
         first = []  # 用来取每个word第一个bpe
         cur_bpe_len = 1
         for word in words:
-            bpes = self.tokenizer.tokenize(word)
-            bpes = self.tokenizer.convert_tokens_to_ids(bpes)
+            bpes = title_seg.unit_bpes(word, self.tokenizer)   # tokenize + ids for a character
             first.append(cur_bpe_len)
             cur_bpe_len += len(bpes)
             word_bpes.append(bpes)
@@ -185,7 +188,7 @@ class BartNERPipe(Pipe):
         cur_bpe_len = 1
         matches = re.findall(r'「(.*?) (.*?)」', words)
         for word, ner_category in matches:
-            bpes = self.tokenizer.tokenize(word)
+            bpes = title_seg.rag_bpes(word, self.tokenizer)
             bpes = self.tokenizer.convert_tokens_to_ids(bpes)
             word_bpes.append(bpes)
             ner_id = self.tokenizer.convert_tokens_to_ids(self.tokenizer.tokenize("<<"+ner_category+">>"))
@@ -240,7 +243,7 @@ class BartNERPipe(Pipe):
             word_bpes, first, cum_lens, lens = self.get_tokens_from_words(raw_words)
             
             with open(self.raw_file_path, "a") as gpt_file:
-                gpt_file.write(img_id + "###" + "".join(raw_words) + "\n")
+                gpt_file.write(img_id + "###" + "".join(map(title_seg.surface, raw_words)) + "\n")
             
             # Get rag_words
             if config.rag_method == 0:
@@ -304,7 +307,7 @@ class BartNERPipe(Pipe):
             cover_flag = []  ## 0:entity-region 相关，但 detector 没有检测到 ；1: entity-region 相关，且检测到；2:entity-region 不相关
             entities = ins['entities']  # [[ent1, ent2,], [ent1, ent2]]
             for i,e in enumerate(entities):
-                e = ''.join(e)
+                e = ins['entity_names'][i]   # the characters of the entity, also with TITLE_SEG
                 if e in aspect_ious_dic:
                     ori_ious = aspect_ious_dic[e]
                     ### 处理notcover
@@ -316,8 +319,9 @@ class BartNERPipe(Pipe):
                         # entities. The metric still requires a region for them, so they
                         # count as errors and the proposer's coverage caps GMNER.
                         # Labelling them as grounded with a uniform box distribution was
-                        # tried instead and cost 6.69 GMNER F1 over three seeds, because a
-                        # uniform target is noise for the region head.
+                        # tried in an early version of the model and lowered GMNER: a
+                        # uniform target tells the region head nothing about which box
+                        # is correct.
                         average_iou = 0.
                         region_label.append(np.array([average_iou]*self.max_bbox + [1.]))
                         cover_flag.append(np.array([0])) ## 按照相关评估 ## 
@@ -372,16 +376,17 @@ class BartNERPipe(Pipe):
                 for _, (j, word_idx) in enumerate(zip((cur_pair[0], cur_pair[-1]), (0, -1))):
                     j = j - target_shift
                     if 'word' == self.target_type or word_idx != -1:
-                        assert _word_bpes[j] == \
-                               self.tokenizer.convert_tokens_to_ids(
-                                   self.tokenizer.tokenize(entities[idx][word_idx])[:1])[0]
+                        assert _word_bpes[j] == title_seg.unit_bpes(entities[idx][word_idx], self.tokenizer)[0]
                     else:
                         assert _word_bpes[j] == \
                                self.tokenizer.convert_tokens_to_ids(
                                    self.tokenizer.tokenize(entities[idx][word_idx])[-1:])[0]
                 assert all([cur_pair[i] < cum_lens[-1] + target_shift for i in range(len(cur_pair))])
                                
-                cur_pair.append(self.mapping2targetid[str(int(region_label[idx][-1]))] +2)  ##  entity-region relation
+                relation = str(int(region_label[idx][-1]))
+                if config.uncovered_tag and int(cover_flag[idx][0]) == 0:
+                    relation = '2'   # depicted, but no candidate region reaches the IoU threshold
+                cur_pair.append(self.mapping2targetid[relation] +2)  ##  entity-region relation
                 cur_pair.append(self.mapping2targetid[tag] + 2)  # 加2是由于有shift 
                 ### ↑ [span, <<which region>>(+Linear), type] / [span, <<no region>>, type]                
                 
@@ -439,7 +444,7 @@ class BartNERPipe(Pipe):
         else:
             path = paths['train']
         
-        data_bundle = TwitterNer(demo=demo).load(paths)
+        data_bundle = TwitterNer(demo=demo, tokenizer=self.tokenizer).load(paths)
         
         data_bundle = self.process(data_bundle)
         
@@ -450,13 +455,14 @@ class BartNERPipe(Pipe):
 class TwitterNer(ConllLoader):
    
 
-    def __init__(self, demo=False):
+    def __init__(self, demo=False, tokenizer=None):
         headers = [
             'raw_words', 'target',
         ]
         # most of the data should put the label in the last column.
         super().__init__(headers=headers, indexes=[0, -1])
         self.demo = demo
+        self.tokenizer = tokenizer   # needed only for the word-segmented input (TITLE_SEG)
     def read_file(self,filename):
         
         f=open(filename)
@@ -493,12 +499,26 @@ class TwitterNer(ConllLoader):
         
         ds = DataSet()
         data = self.read_file(path)
+        cut_total = span_total = unit_total = 0
         for raw_words, target, coarse_target in data:
             img_id = raw_words[0][6:]
             raw_words = raw_words[1:]  #去除第一个token raw_words[0]='IMGID:XXX
             target = iob2(target)      #同上
             spans = _bio_tag_to_spans(target)  #Example:('person_other', (8, 10))  #从0开始
             coarse_target = iob2(coarse_target)
+            # the characters of each entity, which name its boxes in the xml annotation
+            entity_names = [''.join(raw_words[start:end]) for _tag, (start, end) in spans]
+            if self.tokenizer is not None and title_seg.enabled():
+                # the title as units of Juman++ words and the entity spans over them
+                raw_words, unit_spans, cut = title_seg.to_units(
+                    raw_words, [se for _tag, se in spans], self.tokenizer)
+                spans = [(tag, se) for (tag, _old), se in zip(spans, unit_spans)]
+                cut_total += cut
+                span_total += len(spans)
+                unit_total += len(raw_words)
+                target = ['O'] * len(raw_words)
+                for tag, (start, end) in spans:
+                    target[start:end] = ['B-' + tag] + ['I-' + tag] * (end - start - 1)
             entities = []
             entity_tags = []
             entity_spans = []
@@ -507,12 +527,16 @@ class TwitterNer(ConllLoader):
                 entity_tags.append(tag.lower())
                 entity_spans.append([start, end])
 
-            ds.append(Instance(img_id=img_id, raw_words=raw_words, entities=entities, entity_tags=entity_tags,  
-                               entity_spans=entity_spans, raw_target=target, coarse_target=coarse_target))
+            ds.append(Instance(img_id=img_id, raw_words=raw_words, entities=entities, entity_tags=entity_tags,
+                               entity_spans=entity_spans, entity_names=entity_names,
+                               raw_target=target, coarse_target=coarse_target))
             if self.demo and len(ds) > 30:
                 break
         if len(ds) == 0:
             raise RuntimeError("No data found {}.".format(path))
+        if title_seg.enabled():
+            print("TITLE_SEG %s: %d units, %d of %d entity spans cut through a unit"
+                  % (path, unit_total, cut_total, span_total))
         return ds
 
 

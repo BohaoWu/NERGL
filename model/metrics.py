@@ -10,12 +10,16 @@ REGION_OFFSET = int(os.environ.get("REGION_OFFSET", "1"))
 
 
 class Seq2SeqSpanMetric(MetricBase):
-    def __init__(self, eos_token_id, num_labels, box_num,target_type='bpe',print_mode = False):
+    def __init__(self, eos_token_id, num_labels, box_num,target_type='bpe',print_mode = False, uncovered_tag_id=None):
         super(Seq2SeqSpanMetric, self).__init__()
         self.eos_token_id = eos_token_id
         self.num_labels = num_labels
         self.word_start_index = num_labels+2  # +2是由于有前面有两个特殊符号，sos和eos
         self.box_num = box_num
+        # target id of <<uncovered region>> (UNCOVERED_TAG=1), or None. The tag claims the entity is
+        # depicted without choosing a candidate, so it gets the region box_num+2, which matches no gold
+        # region: it counts as a grounding miss, like every depicted entity that no candidate covers.
+        self.uncovered_tag_id = uncovered_tag_id
 
         self.fp = 0
         self.tp = 0
@@ -86,6 +90,8 @@ class Seq2SeqSpanMetric(MetricBase):
                                     all_pairs[tuple(cur_pair)] = [region_pred[i][k+REGION_OFFSET],[pred_seq[k+1]]] 
                                 elif pred_seq[k] == 3: ## 不相关
                                     all_pairs[tuple(cur_pair)] = [[bbox_num],[pred_seq[k+1]]] 
+                                elif pred_seq[k] == self.uncovered_tag_id:  ## depicted, no candidate
+                                    all_pairs[tuple(cur_pair)] = [[bbox_num+2],[pred_seq[k+1]]]
                                 else:
                                     # print("region relation error!")
                                     pass
@@ -101,6 +107,8 @@ class Seq2SeqSpanMetric(MetricBase):
                             all_pairs[tuple(cur_pair)] = [region_pred[i][k+REGION_OFFSET],[pred_seq[k+1]]]  ## 相关
                         elif pred_seq[k] == 3:
                             all_pairs[tuple(cur_pair)] = [[bbox_num],[pred_seq[k+1]]]   ## 不相关
+                        elif pred_seq[k] == self.uncovered_tag_id:  ## depicted, no candidate
+                            all_pairs[tuple(cur_pair)] = [[bbox_num+2],[pred_seq[k+1]]]
                         else:
                             print("region relation error!")
 

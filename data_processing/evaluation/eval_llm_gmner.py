@@ -10,10 +10,12 @@ import time
 import json
 import base64
 import argparse
+import hashlib
 from collections import Counter
 import numpy as np
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from PIL import Image
 
 from openai import OpenAI
 import anthropic
@@ -23,7 +25,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 
 SYSTEM_PROMPT = "あなたは20年以上の経験を持つ浮世絵の専門家です。"
 
-GMNER_PROMPT = """以下の浮世絵のタイトルと画像が与えられます。画像にはVinVLで検出された候補領域（Region）が番号付きで表示されています。
+GMNER_PROMPT = """以下の浮世絵のタイトルと画像が与えられます。候補領域（Region）は画像には描かれていません。番号と座標を下に示します。画像の大きさは幅{width}ピクセル、高さ{height}ピクセルです。座標は画像の左上を原点とするピクセル単位で、[x1, y1, x2, y2] は領域の左上と右下の角を表します。
 
 固有表現の種類は次の四つです。
 ・地名：日本の土地や場所の名称。
@@ -51,6 +53,27 @@ VinVL検出領域の座標（Region番号: [x1, y1, x2, y2]）：
 """
 
 
+# Seven prints have no image (and so no VinVL regions). They still get the title, so
+# that recognition is scored on every print as it is for NERGL.
+GMNER_PROMPT_NO_IMAGE = GMNER_PROMPT.split("\n", 1)[1].replace(
+    "2. 各固有表現について、画像のどの領域（Region番号）に対応するか判断してください。対応する領域がない場合は番号の代わりに「なし」と書いてください。",
+    "2. この作品には画像がないため、各固有表現の領域には「なし」と書いてください。").replace(
+    "VinVL検出領域の座標（Region番号: [x1, y1, x2, y2]）：\n{box_info}\n\n", "")
+GMNER_PROMPT_NO_IMAGE = "以下の浮世絵のタイトルが与えられます。この作品の画像はありません。\n" + GMNER_PROMPT_NO_IMAGE
+
+# gold region of a mention that is depicted but covered by no candidate region: no
+# answer can match it, as in the NERGL metric (model/metrics.py, cover_flag 0)
+UNCOVERED = -1
+# a region number outside the candidate list
+INVALID = -2
+
+
+def image_size(image_path):
+    """width and height of the image that is sent, in the pixels of the VinVL coordinates"""
+    with Image.open(image_path) as im:
+        return im.size
+
+
 def encode_image_base64(image_path):
     with open(image_path, "rb") as f:
         return base64.b64encode(f.read()).decode("utf-8")
@@ -65,7 +88,7 @@ def parse_test_file(test_txt_path):
     cur_chars = []
     cur_labels = []
     for line in lines:
-        line = line.strip()
+        line = line.rstrip("\r\n")
         if line.startswith("IMGID:"):
             if cur_img_id is not None:
                 samples.append({
@@ -73,10 +96,10 @@ def parse_test_file(test_txt_path):
                     "text": "".join(cur_chars),
                     "labels": cur_labels,
                 })
-            cur_img_id = line.split("IMGID:")[1]
+            cur_img_id = line.split("IMGID:")[1].strip()
             cur_chars = []
             cur_labels = []
-        elif line:
+        elif line.strip():
             parts = line.split("\t")
             if len(parts) == 2:
                 cur_chars.append(parts[0])
@@ -154,7 +177,7 @@ def compute_iou(box_a, box_b):
 
 def get_gt_region_indices(entity_name, entity_boxes, vinvl_boxes, iou_thresh=0.5):
     if entity_name not in entity_boxes:
-        return []
+        return None
     gt_boxes = entity_boxes[entity_name]
     region_indices = set()
     for gt_box in gt_boxes:
@@ -183,14 +206,9 @@ def parse_llm_gmner_response(response, text, num_boxes):
         parts = m.split()
         if len(parts) < 2:
             continue
-        if len(parts) >= 3:
-            entity_text = parts[0]
-            label = parts[1]
-            region_str = parts[2]
-        else:
-            entity_text = parts[0]
-            label = parts[1]
-            region_str = "なし"
+        entity_text = parts[0]
+        label = parts[1]
+        region_str = " ".join(parts[2:]) if len(parts) >= 3 else "なし"
 
         label_map = {
             "地名": "地名", "役者": "役者", "役者名": "役者",
@@ -200,20 +218,17 @@ def parse_llm_gmner_response(response, text, num_boxes):
         }
         label = label_map.get(label, label)
 
+        # an entity that is not in the title is discarded, as an invalid span of NERGL is
         start = text.find(entity_text)
         if start == -1:
             continue
         end = start + len(entity_text)
 
-        if region_str == "なし" or region_str == "none":
+        numbers = [int(r) for r in re.findall(r"\d+", region_str)]
+        if "なし" in region_str or "none" in region_str.lower() or not numbers:
             region_indices = [num_boxes]
         else:
-            try:
-                region_indices = [int(r) for r in region_str.replace(",", " ").split() if r.isdigit()]
-                if not region_indices:
-                    region_indices = [num_boxes]
-            except ValueError:
-                region_indices = [num_boxes]
+            region_indices = sorted({r if 0 <= r < num_boxes else INVALID for r in numbers})
 
         entities.append({
             "text": entity_text,
@@ -231,62 +246,98 @@ SNAPSHOTS = Counter()
 REASONING_MODELS = {"gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-5.5", "gpt-6", "o3", "o4-mini"}
 
 
-def call_gpt(client, image_path, title, box_info, model="gpt-4.1"):
+FINISH = Counter()          # finish reasons of the answers that were kept
+NO_TEMPERATURE = set()      # models that reject temperature 0
+
+
+def build_prompt(title, box_info=None, size=None):
+    """the user text; box_info and size are None for a print without an image"""
+    if box_info is None:
+        return SYSTEM_PROMPT + "\n\n" + GMNER_PROMPT_NO_IMAGE.format(title=title)
+    return SYSTEM_PROMPT + "\n\n" + GMNER_PROMPT.format(box_info=box_info, title=title,
+                                                       width=size[0], height=size[1])
+
+
+def call_gpt(client, image_path, title, box_info, model="gpt-4.1", retries=6):
     """Every model receives the same text, the same image, and the same order.
 
     The persona sits inside the user text rather than in a system message,
     because reasoning models were previously sent no system message at all,
     which made their input differ from the other models'. Sampling is turned
     off where the model allows it, so a run can be reproduced; a model that
-    rejects the setting is retried without it and that is reported.
+    rejects the setting is run without it and that is reported.
+
+    API errors are retried with a growing wait, and an answer cut off at the
+    token budget is asked again with twice the budget. Returns the answer, or
+    None when the API kept failing, so that a failure is never scored as an
+    empty answer. image_path and box_info are None for a print without an image.
     """
-    img_b64 = encode_image_base64(image_path)
-    prompt = SYSTEM_PROMPT + "\n\n" + GMNER_PROMPT.format(box_info=box_info, title=title)
+    prompt = build_prompt(title, box_info, image_size(image_path) if image_path else None)
+    content = [{"type": "text", "text": prompt}]
+    if image_path and model not in TEXT_ONLY:     # a text-only model gets the same text without the image
+        img_b64 = encode_image_base64(image_path)
+        content.insert(0, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}})
+    messages = [{"role": "user", "content": content}]
     is_reasoning = any(model.startswith(r) for r in REASONING_MODELS)
-    messages = [{"role": "user", "content": [
-        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}},
-        {"type": "text", "text": prompt},
-    ]}]
     # Reasoning models spend the completion budget on hidden reasoning first; at 3000
     # tokens GPT-6 Luna ran out on 36 of 1079 prints and returned no answer at all.
-    budget = {"max_completion_tokens": 8000} if is_reasoning else {"max_tokens": 3000}
-    for temp in ({"temperature": 0}, {}):
+    key, budget = ("max_completion_tokens", 8000) if is_reasoning else ("max_tokens", LOCAL_BUDGET.get(model, 3000))
+    attempt = 0
+    while attempt < retries:
+        temp = {} if model in NO_TEMPERATURE else {"temperature": 0}
         try:
-            response = client.chat.completions.create(
-                model=model, messages=messages, **budget, **temp)
-            SNAPSHOTS[response.model] += 1
-            return response.choices[0].message.content or ""
+            response = client.chat.completions.create(model=model, messages=messages, **{key: budget}, **temp)
         except Exception as e:
             if temp and "temperature" in str(e):
-                print(f"  {model}: temperature unsupported, sampling left at default")
+                if model not in NO_TEMPERATURE:
+                    NO_TEMPERATURE.add(model)
+                    print(f"  {model}: temperature unsupported, sampling left at default")
                 continue
-            print(f"  GPT error: {e}")
-            time.sleep(1)
-            return ""
-    return ""
+            if "token repeat limit" in str(e):
+                # Ollama stopped an answer that repeats one token; with sampling off a retry repeats it exactly
+                FINISH["repeat_abort"] += 1
+                return None
+            attempt += 1
+            wait = min(60, 2 ** attempt)
+            print(f"  GPT error (attempt {attempt}/{retries}, next try in {wait}s): {e}")
+            time.sleep(wait)
+            continue
+        choice = response.choices[0]
+        # the budget doubles up to 16000, or up to four times a larger starting budget: Gemma 4 (8000) reasoned past
+        # 16000 tokens on 3 of 1086 prints and gets one more doubling (32000); the other models keep 16000
+        if choice.finish_reason == "length" and budget < max(16000, 4 * LOCAL_BUDGET.get(model, 0)):
+            budget *= 2
+            print(f"  {model}: answer cut at the token budget, asking again with {budget}")
+            continue
+        if choice.finish_reason == "length" and not (choice.message.content or "").strip():
+            # reasoning used the whole budget and left no answer: a failure, not an empty answer
+            print(f"  {model}: no answer within {budget} tokens")
+            return None
+        SNAPSHOTS[response.model] += 1
+        FINISH[choice.finish_reason] += 1
+        return choice.message.content or ""
+    return None
 
 
-def call_claude(client, image_path, title, box_info, model="claude-sonnet-4-5-20250514"):
-    img_b64 = encode_image_base64(image_path)
-    prompt = SYSTEM_PROMPT + "\n\n" + GMNER_PROMPT.format(box_info=box_info, title=title)
-    try:
-        message = client.messages.create(
-            model=model,
-            max_tokens=3000,
-            temperature=0,
-            messages=[
-                {"role": "user", "content": [
-                    {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": img_b64}},
-                    {"type": "text", "text": prompt},
-                ]},
-            ],
-        )
+def call_claude(client, image_path, title, box_info, model="claude-sonnet-4-5-20250514", retries=6):
+    prompt = build_prompt(title, box_info, image_size(image_path) if image_path else None)
+    content = [{"type": "text", "text": prompt}]
+    if image_path:
+        img_b64 = encode_image_base64(image_path)
+        content.insert(0, {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": img_b64}})
+    for attempt in range(1, retries + 1):
+        try:
+            message = client.messages.create(model=model, max_tokens=3000, temperature=0,
+                                             messages=[{"role": "user", "content": content}])
+        except Exception as e:
+            wait = min(60, 2 ** attempt)
+            print(f"  Claude error (attempt {attempt}/{retries}, next try in {wait}s): {e}")
+            time.sleep(wait)
+            continue
         SNAPSHOTS[message.model] += 1
+        FINISH[message.stop_reason] += 1
         return message.content[0].text
-    except Exception as e:
-        print(f"  Claude error: {e}")
-        time.sleep(1)
-        return ""
+    return None
 
 
 def compute_gmner_metrics(all_preds, all_gts):
@@ -391,6 +442,18 @@ GPT_MODELS = {
     "o3": "o3",
 }
 
+# Open-weight models served by the OpenAI-compatible endpoint LLM_BASE_URL (Ollama). Qwen2.5-72B reads text
+# only: it receives exactly the same prompt text as the other models (regions, image size, title), but no image.
+# The vision-language models receive the image as the OpenAI models do.
+LOCAL_MODELS = {"qwen2.5-72b": "qwen2.5:72b-instruct-q4_K_M",
+                "qwen2.5vl-72b": "qwen2.5vl:72b",
+                "qwen3-vl-8b": "qwen3-vl:8b-instruct-bf16",
+                "gemma4-31b": "gemma4:31b"}
+TEXT_ONLY = {"qwen2.5:72b-instruct-q4_K_M"}
+# Gemma 4 reasons before it answers and used more than 3000 tokens on two of three pilot prints, so it starts
+# with a larger budget. Sampling is off, so this only saves asking again; the answer is the same.
+LOCAL_BUDGET = {"gemma4:31b": 8000}
+
 
 def run_evaluation(test_txt, image_dir, vinvl_dir, xml_dir, output_dir,
                    model_type="both", dry_run=False, max_bbox=18, concurrency=5):
@@ -405,7 +468,10 @@ def run_evaluation(test_txt, image_dir, vinvl_dir, xml_dir, output_dir,
         models.append(("claude", "claude-sonnet-4-5-20250514", "claude"))
     if model_type in GPT_MODELS:
         models = [(model_type, GPT_MODELS[model_type], "gpt")]
+    if model_type in LOCAL_MODELS:
+        models = [(model_type, LOCAL_MODELS[model_type], "local")]
 
+    n_failed = 0
     total_cost = 0
     for name, model, _ in models:
         total_cost += estimate_cost(len(samples), model)
@@ -416,6 +482,8 @@ def run_evaluation(test_txt, image_dir, vinvl_dir, xml_dir, output_dir,
         return
 
     gpt_client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY", ""))
+    local_client = (OpenAI(base_url=os.environ["LLM_BASE_URL"], api_key=os.environ.get("LLM_API_KEY", "none"), timeout=900)
+                    if any(p == "local" for _, _, p in models) else None)
     claude_client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY", ""))
 
     for name, model, provider in models:
@@ -436,20 +504,21 @@ def run_evaluation(test_txt, image_dir, vinvl_dir, xml_dir, output_dir,
             npz_path = os.path.join(vinvl_dir, img_id + ".jpg.npz")
             xml_path = os.path.join(xml_dir, img_id + ".xml")
 
-            if not os.path.exists(image_path) or not os.path.exists(npz_path):
-                print(f"  [{idx}] Skip {img_id}: missing image or VinVL")
-                return idx, None, None, None
-
-            vinvl_boxes, num_boxes = load_vinvl_boxes(npz_path, max_bbox)
-            box_info = format_box_info(vinvl_boxes)
             entity_boxes, _ = read_xml_annotation(xml_path)
+            if os.path.exists(image_path) and os.path.exists(npz_path):
+                vinvl_boxes, num_boxes = load_vinvl_boxes(npz_path, max_bbox)
+                box_info = format_box_info(vinvl_boxes)
+            else:     # no image: the title alone, and "none" is the only region answer
+                image_path, vinvl_boxes, num_boxes, box_info = None, [], 0, None
 
             gt_bio_entities = extract_gt_entities_from_bio(text, sample["labels"])
             gt_entries = []
             for ent_text, ent_tag, start, end in gt_bio_entities:
                 gt_regions = get_gt_region_indices(ent_text, entity_boxes, vinvl_boxes)
-                if not gt_regions:
+                if gt_regions is None:          # not depicted
                     gt_regions = [num_boxes]
+                elif not gt_regions:            # depicted, but no candidate region covers it
+                    gt_regions = [UNCOVERED]
                 gt_entries.append({
                     "text": ent_text,
                     "label": ent_tag,
@@ -457,22 +526,27 @@ def run_evaluation(test_txt, image_dir, vinvl_dir, xml_dir, output_dir,
                     "regions": gt_regions,
                 })
 
-            clean_title = text.replace("_", " ")
-            if provider == "gpt":
-                response = call_gpt(gpt_client, image_path, clean_title, box_info, model)
+            clean_title = text.replace("_", " ").strip()
+            if provider in ("gpt", "local"):
+                response = call_gpt(local_client if provider == "local" else gpt_client, image_path, clean_title, box_info, model)
             else:
                 response = call_claude(claude_client, image_path, clean_title, box_info, model)
+            if response is None:
+                print(f"  FAILED {img_id}")
+                return idx, None, None, None
 
             pred_entries = parse_llm_gmner_response(response, text, num_boxes)
 
+            # the answer is written on one line, so that no line of it can be read as a print
             lines = (
                 f"{img_id}\t{text}\n"
-                f"  LLM: {response}\n"
+                f"  LLM: {json.dumps(response, ensure_ascii=False)}\n"
                 f"  Pred: {[(e['text'], e['regions'], e['label']) for e in pred_entries]}\n"
                 f"  GT:   {[(e['text'], e['regions'], e['label']) for e in gt_entries]}\n\n"
             )
             return idx, pred_entries, gt_entries, lines
 
+        started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         done_count = 0
         with ThreadPoolExecutor(max_workers=concurrency) as executor:
             futures = {executor.submit(process_sample, idx, s): idx for idx, s in enumerate(samples)}
@@ -505,8 +579,21 @@ def run_evaluation(test_txt, image_dir, vinvl_dir, xml_dir, output_dir,
             f.write(json.dumps(metrics, indent=2, ensure_ascii=False))
             f.write(f"\n--- Snapshots ---\n")
             f.write(json.dumps(dict(SNAPSHOTS), indent=2))
-        print(f"  Results saved to {output_file}; snapshots {dict(SNAPSHOTS)}")
-        SNAPSHOTS.clear()
+            # when and how the answers were obtained (the API aliases may change over time)
+            failed = sorted(samples[i]["img_id"] for i in skipped)
+            run = {"model": model, "started": started,
+                   "finished": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                   "prompt_sha1": hashlib.sha1((SYSTEM_PROMPT + GMNER_PROMPT + GMNER_PROMPT_NO_IMAGE).encode("utf-8")).hexdigest()[:12],
+                   "max_bbox": max_bbox, "temperature_0": model not in NO_TEMPERATURE,
+                   "finish_reasons": dict(FINISH), "failed": failed}
+            f.write(f"\n--- Run ---\n")
+            f.write(json.dumps(run, indent=2, ensure_ascii=False))
+        print(f"  Results saved to {output_file}; snapshots {dict(SNAPSHOTS)}; finish reasons {dict(FINISH)}")
+        if failed:
+            print(f"  FAILED after retries: {len(failed)} prints {failed}; rerun before scoring")
+            n_failed += len(failed)
+        SNAPSHOTS.clear(); FINISH.clear(); NO_TEMPERATURE.discard(model)
+    return n_failed
 
 
 def main():
@@ -516,16 +603,17 @@ def main():
     parser.add_argument("--vinvl_dir", default=cfg.VINVL_DIR + "/")
     parser.add_argument("--xml_dir", default=cfg.XML_DIR + "/")
     parser.add_argument("--output_dir", default=cfg.SAVE_DIR + "/")
-    parser.add_argument("--model", default="both", choices=["gpt", "claude", "both", "gpt-4.1", "gpt-5.4", "gpt-5.5", "gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna", "o3"])
+    parser.add_argument("--model", default="both", choices=["gpt", "claude", "both", *GPT_MODELS, *LOCAL_MODELS])
     parser.add_argument("--dry_run", action="store_true", help="Only estimate cost")
     parser.add_argument("--max_bbox", type=int, default=18)
     parser.add_argument("--concurrency", type=int, default=5)
     args = parser.parse_args()
 
-    run_evaluation(
+    n_failed = run_evaluation(
         args.test_txt, args.image_dir, args.vinvl_dir, args.xml_dir,
         args.output_dir, args.model, args.dry_run, args.max_bbox, args.concurrency,
     )
+    sys.exit(3 if n_failed else 0)
 
 
 if __name__ == "__main__":

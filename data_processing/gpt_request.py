@@ -16,6 +16,7 @@ class GPTClient:
     def __init__(self, gpt_model=None):
         # gpt
         self.gpt_model = gpt_model or os.environ.get("RAG_GPT_MODEL", "gpt-4.1")
+        self.temperature = None     # None leaves the provider's default sampling
         self.snapshots = Counter()
         self.gpt_client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY", ""))
         # claude
@@ -35,7 +36,7 @@ class GPTClient:
 
         # Every example entity below appears only in the training split, so none
         # of them discloses an answer from the development or the test split.
-        self.ne_info_str = "システム:あなたは20年以上の経験を持つ浮世絵の専門家です。以下の例にならって答えてください。\n\
+        self.ne_info_str = "以下の例にならって答えてください。\n\
                             浮世絵タイトル：「名所隅田川八景」 「吉原仲之町」\n\
                             質問：「上記の浮世絵タイトルにおいて、「隅田川」 「吉原」とは何ですか？修正を加えずに、簡潔に一文で答えてください。」\n\
                             答え：「隅田川 江戸の東を流れる川の名です。」 「吉原 江戸の遊廓があった場所の名です。」\n\
@@ -46,7 +47,7 @@ class GPTClient:
                             質問：「上記の浮世絵タイトルにおいて、「関兵衛」 「市川海老蔵」とは何ですか？修正を加えずに、簡潔に一文で答えてください。」\n\
                             答え：「関兵衛 作品に登場する人物の役名です。」 「市川海老蔵 歌舞伎役者の芸名です。」\n"
 
-        self.ner_result_str = "システム:あなたは20年以上の経験を持つ浮世絵の専門家です。以下の例にならって答えてください。\n\
+        self.ner_result_str = "以下の例にならって答えてください。\n\
                             浮世絵タイトル：「名所隅田川八景」 「吉原仲之町」\n\
                             質問：「上記の浮世絵タイトルにおいて、「隅田川」 「吉原」とは何ですか？修正を加えずに、簡潔に一文で答えてください。」\n\
                             答え：「隅田川 地名」 「吉原 地名」\n\
@@ -57,7 +58,7 @@ class GPTClient:
                             質問：「上記の浮世絵タイトルにおいて、「関兵衛」 「市川海老蔵」とは何ですか？修正を加えずに、簡潔に一文で答えてください。」\n\
                             答え：「関兵衛 替名」 「市川海老蔵 役者」\n"
 
-        self.ner_result_tag_str = "システム:あなたは20年以上の経験を持つ浮世絵の専門家です。以下の例にならって答えてください。\n\
+        self.ner_result_tag_str = "以下の例にならって答えてください。\n\
                             " + self.type_guide + "\
                             浮世絵タイトル：「名所隅田川八景」 「吉原仲之町」\n\
                             質問：「上記の浮世絵タイトルにおいて、「隅田川」 「吉原」とは地名、演目、替名、役者のどちらですか？修正を加えずに、簡潔に一行で答えてください。」\n\
@@ -69,7 +70,7 @@ class GPTClient:
                             質問：「上記の浮世絵タイトルにおいて、「関兵衛」 「市川海老蔵」とは地名、演目、替名、役者のどちらですか？修正を加えずに、簡潔に一行で答えてください。」\n\
                             答え：「替名 役者」\n"
 
-        self.ner_result_tag_str_with_hint = "システム:あなたは20年以上の経験を持つ浮世絵の専門家です。以下の例にならって答えてください。\n\
+        self.ner_result_tag_str_with_hint = "以下の例にならって答えてください。\n\
                             " + self.type_guide + "\
                             浮世絵タイトル：「名所隅田川八景」 「吉原仲之町」\n\
                             質問：「上記の浮世絵タイトルにおいて、地名、演目、替名、役者は何ですか？修正を加えずに、簡潔に一文で答えてください。」\n\
@@ -93,11 +94,12 @@ class GPTClient:
         return response
 
     def getResponseFromGPT(self, pattern):
+        temp = {} if self.temperature is None else {"temperature": self.temperature}
         try:
-            response = self.gpt_client.chat.completions.create(model=self.gpt_model,messages=[{"role":"user","content": pattern},])
+            response = self.gpt_client.chat.completions.create(model=self.gpt_model,messages=[{"role":"user","content": pattern},], **temp)
         except:
             time.sleep(0.1)
-            response = self.gpt_client.chat.completions.create(model=self.gpt_model,messages=[{"role":"user","content": pattern},])
+            response = self.gpt_client.chat.completions.create(model=self.gpt_model,messages=[{"role":"user","content": pattern},], **temp)
 
         # The requested name is an alias; record the snapshot that served it.
         self.snapshots[response.model] += 1

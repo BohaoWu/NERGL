@@ -372,7 +372,9 @@ class BartEncoder(nn.Module):
         # img_feat = self.layernorm_image_feature(img_feat)
         img_feat = F.dropout(img_feat_, p=self.dropout, training=self.training)
         x = torch.cat((img_feat,x),dim=1)
-        attention_mask =torch.cat((image_mask,attention_mask),dim=-1)
+        # attention_mask is inverted above (True = padding); image_mask is True for a candidate region,
+        # so it is inverted the same way before the two are joined
+        attention_mask = torch.cat((invert_mask(image_mask), attention_mask), dim=-1)
         ###################
 
         # B x T x C -> T x B x C

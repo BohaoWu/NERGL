@@ -69,6 +69,15 @@ switch_rag = True
 # 5:Get description from named entity by claude
 rag_method = int(os.environ.get("RAG_METHOD", "1"))
 
+# word-segmented title input (model/title_seg.py): the Juman++ segmentation written by
+# data_processing/dataset/segment_titles.py; empty, the default, keeps the character input
+title_seg = os.environ.get("TITLE_SEG", "")
+# UNCOVERED_TAG=1 gives a depicted entity that no candidate region covers its own region tag,
+# <<uncovered region>>, instead of <<no region>>; the default keeps <<no region>>
+uncovered_tag = os.environ.get("UNCOVERED_TAG", "0") == "1"
+if title_seg and not os.path.isabs(title_seg):
+    title_seg = os.path.join(ROOT, title_seg)
+
 # data_pipe.py
 cur_iou_score_thresh = 0.5
 

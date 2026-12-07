@@ -16,7 +16,7 @@ from model.data_pipe import BartNERPipe
 from model.bart_multi_concat import BartSeq2SeqModel  
 from model.generator_multi_concat import SequenceGeneratorModel     
 from model.metrics import Seq2SeqSpanMetric
-from model.span_text import word_cum_lens, span_text 
+from model.span_text import word_cum_lens, span_text, title_text
 
 import fitlog
 
@@ -81,11 +81,11 @@ def Predict(args,eval_data, model, device, metric,tokenizer,ids2label):
             pred_pairs, target_pairs = metric.evaluate(target_span, pred, tgt_tokens, region_pred,region_label,cover_flag,src_seq_len,predict_mode=True)
             
             raw_words = batch_y['raw_words']
-            word_start_index = 8 ## 2 + 2 +4
+            word_start_index = len(ids2label) + 2   # sos, eos, then the tags; 8 with the default tags
             assert len(pred_pairs) == len(target_pairs)
             for i in range(len(pred_pairs)):
                 cum = word_cum_lens(raw_words[i], tokenizer)
-                fw.write(''.join(raw_words[i])+'\n')
+                fw.write(title_text(raw_words[i])+'\n')
                 fw.write('Pred: ')
                 for k,v in pred_pairs[i].items():
                     entity_span = span_text(k, raw_words[i], cum, word_start_index)
@@ -197,7 +197,9 @@ def main():
             device = 'cpu'
 
 
-        metric = Seq2SeqSpanMetric(eos_token_id, num_labels=len(label_ids), box_num =args.box_num, target_type=args.target_type,print_mode = False )
+        uncovered_tag_id = 2 + list(mapping2id).index('<<uncovered region>>') if '<<uncovered region>>' in mapping2id else None
+        metric = Seq2SeqSpanMetric(eos_token_id, num_labels=len(label_ids), box_num =args.box_num, target_type=args.target_type,print_mode = False,
+                                   uncovered_tag_id=uncovered_tag_id)
 
 
         test_dataset = data_bundle.get_dataset('test')

@@ -17,7 +17,7 @@ from model.bart_multi_concat import BartSeq2SeqModel
 from model.generator_multi_concat import SequenceGeneratorModel     
 from model.metrics import Seq2SeqSpanMetric, _compute_tp_fn_fp
 from model.losses import get_loss
-from model.span_text import word_cum_lens, span_text
+from model.span_text import word_cum_lens, span_text, title_text
 
 import fitlog
 
@@ -60,6 +60,16 @@ parser.add_argument("--save_model",default=1,type=int)
 parser.add_argument("--save_path",default='save_models/best',type=str)
 parser.add_argument("--log",default=os.path.join(cfg.LOG_DIR, 'fitlog'),type=str)
 args= parser.parse_args()
+
+# Every source of randomness from --seed, before the data and the model are built: the new layers of the
+# model are initialised from torch, and fastNLP's BucketSampler shuffles the batches with numpy.
+import random
+import numpy as np
+import torch
+random.seed(args.seed)
+np.random.seed(args.seed)
+torch.manual_seed(args.seed)
+torch.cuda.manual_seed_all(args.seed)
 
 
 dataset_name = 'twitter-ner'
@@ -151,7 +161,10 @@ parameters.append(params)
 optimizer = optim.AdamW(parameters)
 
 
-metric = Seq2SeqSpanMetric(eos_token_id, num_labels=len(label_ids), box_num =args.box_num, target_type=args.target_type,print_mode = False )
+# target id of <<uncovered region>> when UNCOVERED_TAG=1 (target ids start at 2, in the order of mapping2id)
+uncovered_tag_id = 2 + list(mapping2id).index('<<uncovered region>>') if '<<uncovered region>>' in mapping2id else None
+metric = Seq2SeqSpanMetric(eos_token_id, num_labels=len(label_ids), box_num =args.box_num, target_type=args.target_type,print_mode = False,
+                           uncovered_tag_id=uncovered_tag_id)
 
 train_dataset = data_bundle.get_dataset('train')
 eval_dataset = data_bundle.get_dataset('dev')
@@ -261,17 +274,17 @@ def Predict(args,eval_data, model, device, metric,tokenizer,ids2label):
             pred_pairs, target_pairs = metric.evaluate(target_span, pred, tgt_tokens, region_pred,region_label,cover_flag,src_seq_len=src_seq_len,predict_mode=True)
             
             raw_words = batch_y['raw_words']
-            word_start_index = 8 ## 2 + 2 +4
+            word_start_index = len(label_ids) + 2   # sos, eos, then the tags; 8 with the default tags
             assert len(pred_pairs) == len(target_pairs)
             for i in range(len(pred_pairs)):
                 cum = word_cum_lens(raw_words[i], tokenizer)
-                fw.write(''.join(raw_words[i])+'\n')
+                fw.write(title_text(raw_words[i])+'\n')
                 fw.write('Pred: ')
                 for k,v in pred_pairs[i].items():
                     entity_span = span_text(k, raw_words[i], cum, word_start_index)
                     
                     region_pred, entity_type_ind = v
-                    if entity_type_ind[0] <= 7:
+                    if entity_type_ind[0] < word_start_index:
                         entity_type = ids2label[entity_type_ind[0]]
                     else:
                         print("Entity type error.")

@@ -47,7 +47,7 @@ def match(P, G, key):
 
 
 def main():
-    S.NORM, S.MULTISET = True, True
+    S.NORM, S.MULTISET = False, True   # exact matching; --norm of score_ner_unified was needed only for dumps written before model/span_text.py (2026-10-14)
     gold = S.read_bio(ALL)
     ngold = sum(len(S.bio_entities(t, l)) for _, t, l in gold)
     print('%-14s %6s %6s %6s   %6s %6s %6s   %6s %6s %6s' % (

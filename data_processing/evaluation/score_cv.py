@@ -7,8 +7,9 @@ the pooled predictions rather than averaged over runs. Names follow script/run.s
   NERGL and its variants  saved_model/pred_<prefix>_<proposer>_e<E>_f<K>_s<S>_model_best{ner,gmner}.txt
   BERT, BERT-CRF          saved_model/<bert|bertcrf>_f<K>_s<S>.json
 
-NER is scored on the dump written at the epoch with the best validation NER F1,
-and GMNER on the dump written at the epoch with the best validation GMNER F1.
+NERGL is scored, for both NER and GMNER, on the dump written at the epoch with the
+best validation GMNER F1, the epoch that the article reports; the
+dump of the best validation NER F1 epoch is not used.
 A baseline that makes no region decision is given the answer "not depicted" for
 every entity it recognises.
 
@@ -26,8 +27,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 CVDIR = cfg.CV_DIR
 TYPES = ['替名', '演目', '役者', '地名']
 TYPE_EN = {'替名': 'Character', '演目': 'Act', '役者': 'Actor', '地名': 'Location'}
-TUP = re.compile(r"\(([^,]*),\s*\[([^\]]*)\]\s*,\s*<<([^>]*)>>\s*\)")
+# (text, [regions], <<type>>); the type slot can also hold a bare number, when the decoder wrote a pointer
+# where the type belongs: such a prediction is kept, and counts as wrong, as in the metric
+TUP = re.compile(r"\(([^,]*),\s*\[([^\]]*)\]\s*,\s*(<<[^>]*>>|[^\s)]+)\s*\)")
 NO_REGION = 18          # region index the metric uses for "not depicted"
+# NERGL runs whose dumps can supply the gold regions of a fold, in order of preference
+REF_PREFIXES = ('nergl', 'nollm', 'nerglv3', 'nollmv3', 'nerglfix', 'nollmfix')
 
 
 def prf(tp, npred, ngold):
@@ -69,6 +74,9 @@ def tuples(raw):
     out = []
     for s, r, t in raw:
         regs = frozenset(int(x) for x in r.split(',') if x.strip().lstrip('-').isdigit())
+        t = t.strip()
+        if t.startswith('<<') and t.endswith('>>'):
+            t = t[2:-2]
         out.append((S.norm(s.replace(' ', '').strip()), regs, t.strip()))
     return out
 
@@ -185,11 +193,11 @@ def score_nergl(prefix, prop, epochs, folds, seeds):
     ner, gm, missing = Pool(), collections.Counter(), 0
     for k in folds:
         for s in seeds:
-            pn, pg = (dump_path(prefix, prop, epochs, k, s, x) for x in ('ner', 'gmner'))
-            if not (os.path.exists(pn) and os.path.exists(pg)):
+            pg = dump_path(prefix, prop, epochs, k, s, 'gmner')   # the reported epoch, for both tasks
+            if not os.path.exists(pg):
                 missing += 1
                 continue
-            ner.add_ner(nergl_ner_bags(pn, k), k)
+            ner.add_ner(nergl_ner_bags(pg, k), k)
             gm.update(nergl_counts(pg, k))
             ner.runs += 1
     return ner, gm, missing
@@ -198,7 +206,7 @@ def score_nergl(prefix, prop, epochs, folds, seeds):
 def score_baseline(loader, folds, seeds, ref):
     pool, missing = Pool(), 0
     for k in folds:
-        noreg = gold_noregion_bags(k, ref(k)) if ref(k) else None
+        noreg = gold_noregion_bags(k, ref(k))   # ref raises when no dump of the fold is found
         for s in seeds:
             b = loader(k, s)
             if b is None:
@@ -216,24 +224,31 @@ def main():
     ap.add_argument('--seeds', default='16 42 2023')
     ap.add_argument('--table', default='all')
     a = ap.parse_args()
-    S.NORM, S.MULTISET = True, True
+    S.NORM, S.MULTISET = False, True   # exact matching; --norm of score_ner_unified was needed only for dumps written before model/span_text.py (2026-10-14)
     folds = [int(x) for x in a.folds.split()]
     seeds = a.seeds.split()
     T = a.table
 
-    def ref(k):   # any finished NERGL dump of the fold supplies the gold regions
-        for s in seeds:
-            p = dump_path('nergl', 'vinvl', 50, k, s, 'gmner')
-            if os.path.exists(p):
-                return p
-        return None
+    def ref(k):
+        # Any finished NERGL dump of the fold supplies the gold regions: the test folds, and so the gold, are
+        # the same in every run. Without one, the null GMNER of the baselines would silently be 0.
+        for prefix in REF_PREFIXES:
+            for s in seeds:
+                p = dump_path(prefix, 'vinvl', 50, k, s, 'gmner')
+                if os.path.exists(p):
+                    return p
+        raise FileNotFoundError('no NERGL dump of fold %d for the gold regions (prefixes %s, VinVL, 50 epochs)'
+                                % (k, ', '.join(REF_PREFIXES)))
 
     rows = {}
-    for lbl, prefix in (('NERGL', 'nergl'), ('NERGL without knowledge stream', 'nollm')):
+    for lbl, prefix in (('NERGL', 'nergl'), ('NERGL without knowledge stream', 'nollm'),
+                        ('NERGL, LLM output of Qwen2.5-72B', 'nergl_qwen72b')):
         rows[lbl] = score_nergl(prefix, 'vinvl', 50, folds, seeds)
     base = {'BERT': lambda k, s: text_bags('bert', k, s),
             'BERT-CRF': lambda k, s: text_bags('bertcrf', k, s)}
-    for tag, lbl in (('maf', 'MAF'), ('hvpnet', 'HVPNeT'), ('ita', 'ITA'), ('mkgformer', 'MKGformer')):
+    # the last two read the LLM output of NERGL after the title (reviewer question on the source of the NER gain)
+    for tag, lbl in (('maf', 'MAF'), ('hvpnet', 'HVPNeT'), ('ita', 'ITA'), ('mkgformer', 'MKGformer'),
+                     ('bertllm', 'BERT + LLM output'), ('hvpnetllm', 'HVPNeT + LLM output')):
         base[lbl] = (lambda t: lambda k, s: text_bags(t, k, s))(tag)
     brows = {lbl: score_baseline(f, folds, seeds, ref) for lbl, f in base.items()}
 
@@ -246,13 +261,15 @@ def main():
             n, g = p.ner(), p.null_gmner()
             print('%-32s %6.2f %6.2f %6.2f   %6.2f %6.2f %6.2f  %d%s' % ((lbl,) + n + g + (p.runs, ' (null)')))
         for lbl, (ner, gm, miss) in rows.items():
+            if not ner.runs:
+                continue
             n = ner.ner()
             g = prf(gm['both'], gm['npred'], gm['ngold'])
             print('%-32s %6.2f %6.2f %6.2f   %6.2f %6.2f %6.2f  %d' % ((lbl,) + n + g + (ner.runs,)))
         print()
 
     if T in ('3', 'all'):
-        print('Table 3  F1 by entity type (NER-selected epoch)')
+        print('Table 3  F1 by entity type (GMNER-selected epoch)')
         print('%-32s %9s %9s %9s %9s %9s' % ('System', 'Character', 'Act', 'Actor', 'Location', 'Weighted'))
         allrows = [(l, p) for l, (p, _m) in brows.items() if p.runs] + [(l, r[0]) for l, r in rows.items()]
         for lbl, p in allrows:
