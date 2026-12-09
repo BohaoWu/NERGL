@@ -11,7 +11,7 @@ from functools import partial
 
 class SequenceGeneratorModel(nn.Module):
     """
-    用于封装Seq2SeqModel使其可以做生成任务
+    Wraps a Seq2SeqModel so that it can generate
 
     """
 
@@ -21,19 +21,19 @@ class SequenceGeneratorModel(nn.Module):
                  restricter=None,top_k =1):
         """
 
-        :param Seq2SeqModel seq2seq_model: 序列到序列模型. 会使用seq2seq_model的decoder进行生成
-        :param int,None bos_token_id: 句子开头的token id
-        :param int,None eos_token_id: 句子结束的token id
-        :param int max_length: 生成句子的最大长度, 每句话的decode长度为max_length + max_len_a*src_len
-        :param float max_len_a: 每句话的decode长度为max_length + max_len_a*src_len。 如果不为0，需要保证State中包含encoder_mask
-        :param int num_beams: beam search的大小
-        :param bool do_sample: 是否通过采样的方式生成
-        :param float temperature: 只有在do_sample为True才有意义
-        :param int top_k: 只从top_k中采样
-        :param float top_p: 只从top_p的token中采样，nucles sample
-        :param float repetition_penalty: 多大程度上惩罚重复的token
-        :param float length_penalty: 对长度的惩罚，小于1鼓励长句，大于1鼓励短剧
-        :param int pad_token_id: 当某句话生成结束之后，之后生成的内容用pad_token_id补充
+        :param Seq2SeqModel seq2seq_model: the sequence-to-sequence model; its decoder generates
+        :param int,None bos_token_id: the token id that starts a sequence
+        :param int,None eos_token_id: the token id that ends a sequence
+        :param int max_length: the maximum length; each sequence is decoded to max_length + max_len_a*src_len
+        :param float max_len_a: see max_length. If it is not 0, the State must contain encoder_mask
+        :param int num_beams: the beam size
+        :param bool do_sample: generate by sampling
+        :param float temperature: used only when do_sample is True
+        :param int top_k: sample only from the top_k tokens
+        :param float top_p: sample only from the top_p tokens (nucleus sampling)
+        :param float repetition_penalty: the penalty for repeated tokens
+        :param float length_penalty: the length penalty; below 1 favours long sequences, above 1 short ones
+        :param int pad_token_id: fills a sequence after it has ended
         """
         super().__init__()
         self.seq2seq_model = seq2seq_model
@@ -50,7 +50,7 @@ class SequenceGeneratorModel(nn.Module):
 
     def forward(self, src_tokens,image_feature, tgt_tokens, rag_tokens, src_seq_len=None, tgt_seq_len=None, rag_seq_len=None, first=None):
         """
-        透传调用seq2seq_model的forward
+        Calls the forward of seq2seq_model
 
         :param torch.LongTensor src_tokens: bsz x max_len
         :param torch.LongTensor tgt_tokens: bsz x max_len'
@@ -63,7 +63,7 @@ class SequenceGeneratorModel(nn.Module):
 
     def predict(self, src_tokens, image_feature, rag_tokens,src_seq_len=None, rag_seq_len=None, first=None):
         """
-        给定source的内容，输出generate的内容
+        Generates the output for the given source
 
         :param torch.LongTensor src_tokens: bsz x max_len
         :param torch.LongTensor src_seq_len: bsz
@@ -86,7 +86,7 @@ __all__ = [
 
 class SequenceGenerator:
     """
-    给定一个Seq2SeqDecoder，decode出句子
+    Decodes sequences with a Seq2SeqDecoder
 
     """
     def __init__(self, decoder: Seq2SeqDecoder, max_length=20, max_len_a=0.0, num_beams=1,
@@ -94,21 +94,21 @@ class SequenceGenerator:
                  repetition_penalty=1, length_penalty=1.0, pad_token_id=0, restricter=None,top_k=1):
         """
 
-        :param Seq2SeqDecoder decoder: Decoder对象
-        :param int max_length: 生成句子的最大长度, 每句话的decode长度为max_length + max_len_a*src_len
-        :param float max_len_a: 每句话的decode长度为max_length + max_len_a*src_len。 如果不为0，需要保证State中包含encoder_mask
-        :param int num_beams: beam search的大小
-        :param bool do_sample: 是否通过采样的方式生成
-        :param float temperature: 只有在do_sample为True才有意义
-        :param int top_k: 只从top_k中采样
-        :param float top_p: 只从top_p的token中采样，nucles sample
-        :param int,None bos_token_id: 句子开头的token id
-        :param int,None eos_token_id: 句子结束的token id
-        :param float repetition_penalty: 多大程度上惩罚重复的token
-        :param float length_penalty: 对长度的惩罚，小于1鼓励长句，大于1鼓励短剧
-        :param int pad_token_id: 当某句话生成结束之后，之后生成的内容用pad_token_id补充
+        :param Seq2SeqDecoder decoder: the decoder
+        :param int max_length: the maximum length; each sequence is decoded to max_length + max_len_a*src_len
+        :param float max_len_a: see max_length. If it is not 0, the State must contain encoder_mask
+        :param int num_beams: the beam size
+        :param bool do_sample: generate by sampling
+        :param float temperature: used only when do_sample is True
+        :param int top_k: sample only from the top_k tokens
+        :param float top_p: sample only from the top_p tokens (nucleus sampling)
+        :param int,None bos_token_id: the token id that starts a sequence
+        :param int,None eos_token_id: the token id that ends a sequence
+        :param float repetition_penalty: the penalty for repeated tokens
+        :param float length_penalty: the length penalty; below 1 favours long sequences, above 1 short ones
+        :param int pad_token_id: fills a sequence after it has ended
         """
-        #                   ### 偏函数 ：简单总结functools.partial的作用就是，把一个函数的某些参数给固定住(也就是设置默认值），返回一个新的函数，
+
         self.generate_func = partial(greedy_generate, decoder=decoder, max_length=max_length, max_len_a=max_len_a,
                                      num_beams=num_beams,
                                      bos_token_id=bos_token_id, eos_token_id=eos_token_id,
@@ -131,9 +131,9 @@ class SequenceGenerator:
     def generate(self, img_feat_, state, tokens=None):
         """
 
-        :param State state: encoder结果的State, 是与Decoder配套是用的
-        :param torch.LongTensor,None tokens: batch_size x length, 开始的token
-        :return: bsz x max_length' 生成的token序列。如果eos_token_id不为None, 每个sequence的结尾一定是eos_token_id
+        :param State state: the State with the encoder output, used by the Decoder
+        :param torch.LongTensor,None tokens: batch_size x length, the tokens to start from
+        :return: bsz x max_length', the generated tokens. If eos_token_id is not None, every sequence ends with it
         """
         return self.generate_func(img_feat_=img_feat_, tokens=tokens, state=state)
 
@@ -143,19 +143,19 @@ def greedy_generate(decoder, tokens=None, state=None,img_feat_=None, max_length=
                     bos_token_id=None, eos_token_id=None, pad_token_id=0,
                     repetition_penalty=1, length_penalty=1.0, restricter=None,top_k = 1):
     """
-    贪婪地搜索句子
+    Greedy search
 
-    :param Decoder decoder: Decoder对象
-    :param torch.LongTensor tokens: batch_size x len, decode的输入值，如果为None，则自动从bos_token_id开始生成
-    :param State state: 应该包含encoder的一些输出。
-    :param int max_length: 生成句子的最大长度, 每句话的decode长度为max_length + max_len_a*src_len
-    :param float max_len_a: 每句话的decode长度为max_length + max_len_a*src_len。 如果不为0，需要保证State中包含encoder_mask
-    :param int num_beams: 使用多大的beam进行解码。
-    :param int bos_token_id: 如果tokens传入为None，则使用bos_token_id开始往后解码。
-    :param int eos_token_id: 结束的token，如果为None，则一定会解码到max_length这么长。
-    :param int pad_token_id: pad的token id
-    :param float repetition_penalty: 对重复出现的token多大的惩罚。
-    :param float length_penalty: 对每个token（除了eos）按照长度进行一定的惩罚。
+    :param Decoder decoder: the decoder
+    :param torch.LongTensor tokens: batch_size x len, the decoder input; if None, decoding starts from bos_token_id
+    :param State state: holds the encoder outputs
+    :param int max_length: the maximum length; each sequence is decoded to max_length + max_len_a*src_len
+    :param float max_len_a: see max_length. If it is not 0, the State must contain encoder_mask
+    :param int num_beams: the beam size
+    :param int bos_token_id: the start token, used when tokens is None
+    :param int eos_token_id: the end token; if None, every sequence is decoded to max_length
+    :param int pad_token_id: the padding token id
+    :param float repetition_penalty: the penalty for repeated tokens
+    :param float length_penalty: the length penalty applied to every token except eos
     :return:
     """
     if num_beams == 1:
@@ -206,7 +206,7 @@ def _no_beam_search_generate(decoder: Seq2SeqDecoder, state, img_feat_=None,toke
     else:
         next_tokens = scores.argmax(dim=-1, keepdim=True)
 
-    ### 若低于阈值（region_threshold，默认 0.0），则设为无效区域（用 region_scores.size(-1) 充当非法 ID）
+    ### a region whose score is below region_threshold (default 0.0) becomes the invalid id region_scores.size(-1)
     region_scores = torch.softmax(region_scores,dim=-1)
     next_region_conf, next_regions = region_scores.topk(k= top_k, dim= -1, largest= True)
     none = torch.full(next_regions.size(), fill_value=region_scores.size(-1), dtype=torch.long).to(device)
@@ -250,7 +250,7 @@ def _no_beam_search_generate(decoder: Seq2SeqDecoder, state, img_feat_=None,toke
             eos_mask = scores.new_ones(scores.size(1))
             eos_mask[eos_token_id] = 0
             eos_mask = eos_mask.unsqueeze(0).eq(1)
-            scores = scores.masked_scatter(eos_mask, token_scores)  # 也即除了eos，其他词的分数经过了放大/缩小
+            scores = scores.masked_scatter(eos_mask, token_scores)  # every score except that of eos is scaled
 
         if restricter is not None:
             _, next_tokens = restricter(state, token_ids, scores, 1)
@@ -264,10 +264,10 @@ def _no_beam_search_generate(decoder: Seq2SeqDecoder, state, img_feat_=None,toke
         next_regions = torch.where(next_region_conf < region_threshold, none,next_regions)
     
         region_ids = torch.cat([region_ids,next_regions.unsqueeze(1)],dim= 1)
-        # 如果已经达到对应的sequence长度了，就直接填为eos了
+        # a sequence that has reached its length is filled with eos
         if _eos_token_id!=-1:
             next_tokens = next_tokens.masked_fill(max_lengths.eq(cur_len+1), _eos_token_id)
-        next_tokens = next_tokens.masked_fill(dones, pad_token_id)  # 对已经搜索完成的sample做padding
+        next_tokens = next_tokens.masked_fill(dones, pad_token_id)  # pad the samples that are finished
         tokens = next_tokens.unsqueeze(1)
 
         
@@ -289,7 +289,7 @@ def _beam_search_generate(decoder: Seq2SeqDecoder, tokens=None, state=None, max_
                           repetition_penalty=1.0, length_penalty=None, pad_token_id=0,
                           restricter=None) -> torch.LongTensor:
     assert do_sample is False
-    # 进行beam search
+    # beam search
     device = _get_model_device(decoder)
     if tokens is None:
         if bos_token_id is None:
@@ -307,21 +307,21 @@ def _beam_search_generate(decoder: Seq2SeqDecoder, tokens=None, state=None, max_
     else:
         _eos_token_id = eos_token_id
 
-    scores = decoder.decode(tokens=tokens, state=state)  # 这里要传入的是整个句子的长度
-    # 这里需要考虑如果在第一个位置就结束的情况
+    scores = decoder.decode(tokens=tokens, state=state)  # pass the length of the whole sequence
+    # the sequence may end at the first position
     vocab_size = scores.size(1)
     assert vocab_size >= num_beams, "num_beams should be smaller than the number of vocabulary size."
 
     scores = F.log_softmax(scores, dim=-1)  # (batch_size, vocab_size)
-    # 得到(batch_size, num_beams), (batch_size, num_beams)
-    # TODO 把限制写到这个位置, 加1是因为需要考虑输出就是eos的情况
+    # gives (batch_size, num_beams), (batch_size, num_beams)
+    # TODO put the length limit here; +1 because the output may be eos
     if restricter is not None:
         _next_scores, _next_tokens = restricter(state, tokens, scores, num_beams+1)
     else:
-        # 是bsz x (num_beams+1)大小的东西
+        # size bsz x (num_beams+1)
         _next_scores, _next_tokens = torch.topk(scores, num_beams+1, dim=1, largest=True, sorted=True)
 
-    # 根据index来做顺序的调转
+    # reorder by index
     indices = torch.arange(batch_size, dtype=torch.long).to(device)
     indices = indices.repeat_interleave(num_beams)
     state.reorder_state(indices)
@@ -344,27 +344,27 @@ def _beam_search_generate(decoder: Seq2SeqDecoder, tokens=None, state=None, max_
         BeamHypotheses(num_beams, real_max_length, length_penalty, early_stopping=False) for _ in range(batch_size)
     ]
 
-    not_eos_mask = _next_tokens.ne(_eos_token_id)  # 为1的地方不是eos
-    keep_mask = not_eos_mask.cumsum(dim=1).le(num_beams)  # 为1的地方需要保留
-    keep_mask = not_eos_mask.__and__(keep_mask)  # 为1的地方是需要进行下一步search的
+    not_eos_mask = _next_tokens.ne(_eos_token_id)  # True where the token is not eos
+    keep_mask = not_eos_mask.cumsum(dim=1).le(num_beams)  # True where the beam is kept
+    keep_mask = not_eos_mask.__and__(keep_mask)  # True where the search continues
 
-    next_tokens = _next_tokens.masked_select(keep_mask).view(batch_size, num_beams)  # 这是真的接下来要继续的
+    next_tokens = _next_tokens.masked_select(keep_mask).view(batch_size, num_beams)  # the tokens that continue
     next_scores = _next_scores.masked_select(keep_mask).view(batch_size, num_beams)
 
     rows, cols = not_eos_mask.eq(0)[:, :num_beams].nonzero(as_tuple=True)
 
-    if len(rows)>0:  # 说明有的开头就结束了
+    if len(rows)>0:  # some sequences ended at the first position
         for row, col in zip(rows.tolist(), cols.tolist()):
             _token = torch.cat([tokens[row*num_beams], _next_tokens[row, col:col+1]], dim=0)
             hypos[row].add(_token.clone(), _next_scores[row, col].item())
 
-    # 记录生成好的token (batch_size', cur_len)
+    # the generated tokens (batch_size', cur_len)
     token_ids = torch.cat([tokens, next_tokens.view(-1, 1)], dim=-1)
     dones = [False] * batch_size
 
     beam_scores = next_scores.view(-1)  # batch_size * num_beams
 
-    #  用来记录已经生成好的token的长度
+    # the length of the generated tokens
     cur_len = token_ids.size(1)
 
     # 0, num_beams, 2*num_beams, ...
@@ -382,13 +382,13 @@ def _beam_search_generate(decoder: Seq2SeqDecoder, tokens=None, state=None, max_
         if _eos_token_id!=-1:
             max_len_eos_mask = max_lengths.eq(cur_len+1)
             eos_scores = scores[:, _eos_token_id]
-            # 如果已经达到最大长度，就把eos的分数加大
+            # at the maximum length, raise the score of eos
             scores[:, _eos_token_id] = torch.where(max_len_eos_mask, eos_scores+1e32, eos_scores)
 
         scores = F.log_softmax(scores, dim=-1)  # (batch_size * num_beams, vocab_size)
         _scores = scores + beam_scores[:, None]  # (batch_size * num_beams, vocab_size)
         _scores = _scores.view(batch_size, -1)  # (batch_size, num_beams*vocab_size)
-        # TODO 把限制加到这个位置
+        # TODO put the limit here
         if restricter is not None:
             next_scores, ids = restricter(state, token_ids, _scores, 2 * num_beams)
         else:
@@ -396,31 +396,31 @@ def _beam_search_generate(decoder: Seq2SeqDecoder, tokens=None, state=None, max_
         from_which_beam = ids // vocab_size  # (batch_size, 2*num_beams)
         next_tokens = ids % vocab_size  # (batch_size, 2*num_beams)
 
-        #  接下来需要组装下一个batch的结果。
-        #  需要选定哪些留下来
+        # build the next batch:
+        # choose which beams stay
 
-        not_eos_mask = next_tokens.ne(_eos_token_id)  # 为1的地方不是eos
-        keep_mask = not_eos_mask.cumsum(dim=1).le(num_beams)  # 为1的地方需要保留
-        keep_mask = not_eos_mask.__and__(keep_mask)  # 为1的地方是需要进行下一步search的
+        not_eos_mask = next_tokens.ne(_eos_token_id)  # True where the token is not eos
+        keep_mask = not_eos_mask.cumsum(dim=1).le(num_beams)  # True where the beam is kept
+        keep_mask = not_eos_mask.__and__(keep_mask)  # True where the search continues
 
         _next_tokens = next_tokens.masked_select(keep_mask).view(-1, 1)
-        _from_which_beam = from_which_beam.masked_select(keep_mask).view(batch_size, num_beams)  # 上面的token是来自哪个beam
+        _from_which_beam = from_which_beam.masked_select(keep_mask).view(batch_size, num_beams)  # the beam each token comes from
         _next_scores = next_scores.masked_select(keep_mask).view(batch_size, num_beams)
         beam_scores = _next_scores.view(-1)
 
         flag = True
         if cur_len+1 == real_max_length:
             eos_batch_idx = torch.arange(batch_size).to(next_tokens).repeat_interleave(repeats=num_beams, dim=0)
-            eos_beam_ind = torch.arange(num_beams).to(token_ids).repeat(batch_size)  # 表示的是indice
-            eos_beam_idx = from_which_beam[:, :num_beams].reshape(-1)  # 表示的是从哪个beam获取得到的
+            eos_beam_ind = torch.arange(num_beams).to(token_ids).repeat(batch_size)  # the index
+            eos_beam_idx = from_which_beam[:, :num_beams].reshape(-1)  # the beam it comes from
         else:
-            # 将每个batch中在num_beam内的序列添加到结束中, 为1的地方需要结束了
+            # add the sequences of each batch within num_beams to the finished ones; True where a sequence ends
             effective_eos_mask = next_tokens[:, :num_beams].eq(_eos_token_id)  # batch_size x num_beams
             if effective_eos_mask.sum().gt(0):
                 eos_batch_idx, eos_beam_ind = effective_eos_mask.nonzero(as_tuple=True)
-                # 是由于from_which_beam是 (batch_size, 2*num_beams)的，所以需要2*num_beams
+                # from_which_beam is (batch_size, 2*num_beams), hence 2*num_beams
                 eos_beam_idx = eos_batch_idx * num_beams * 2 + eos_beam_ind
-                eos_beam_idx = from_which_beam.view(-1)[eos_beam_idx]  # 获取真实的从哪个beam获取的eos
+                eos_beam_idx = from_which_beam.view(-1)[eos_beam_idx]  # the beam each eos really comes from
             else:
                 flag = False
 
@@ -430,16 +430,16 @@ def _beam_search_generate(decoder: Seq2SeqDecoder, tokens=None, state=None, max_
                                                      eos_beam_idx.tolist()):
                 if not dones[batch_idx]:
                     score = next_scores[batch_idx, beam_ind].item()
-                    # 之后需要在结尾新增一个eos
+                    # then append an eos at the end
                     if _eos_token_id!=-1:
                         hypos[batch_idx].add(_token_ids[batch_idx * num_beams + beam_idx, :cur_len].clone(), score)
                     else:
                         hypos[batch_idx].add(_token_ids[batch_idx * num_beams + beam_idx].clone(), score)
 
-        # 更改state状态, 重组token_ids
-        reorder_inds = (batch_inds_with_numbeams_interval + _from_which_beam).view(-1)  # flatten成一维
+        # update the state and reorder token_ids
+        reorder_inds = (batch_inds_with_numbeams_interval + _from_which_beam).view(-1)  # flatten to one dimension
         state.reorder_state(reorder_inds)
-        # 重新组织token_ids的状态
+        # reorder token_ids
         token_ids = torch.cat([token_ids.index_select(index=reorder_inds, dim=0), _next_tokens], dim=-1)
 
         for batch_idx in range(batch_size):
@@ -457,7 +457,7 @@ def _beam_search_generate(decoder: Seq2SeqDecoder, tokens=None, state=None, max_
 
     for i, hypotheses in enumerate(hypos):
         best_hyp = max(hypotheses.hyp, key=lambda x: x[0])[1]
-        # 把上面替换为非eos的词替换回eos
+        # turn the tokens replaced above back into eos
         if _eos_token_id!=-1:
             best_hyp = torch.cat([best_hyp, best_hyp.new_ones(1)*_eos_token_id])
         tgt_len[i] = len(best_hyp)

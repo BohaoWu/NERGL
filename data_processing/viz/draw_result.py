@@ -24,63 +24,63 @@ class ResDrawer:
 
     def draw_boxes_on_image(self, image_path, boxes, color=(0, 255, 0), thickness=2, save_path=None, cropped=False):
         """
-        在图像上绘制多个 bounding box 和日文标签（使用 PIL 支持中文/日文字体）。
-        
+        Draws bounding boxes with Japanese labels on an image (PIL, for the Japanese font).
+
         Args:
-            image_path (str): 图像路径
-            boxes (List or ndarray): [N, 4]，每行为 (x1, y1, x2, y2)
-            entities (List[str]): 对应的标签文字
-            color (tuple): 框的颜色 (B, G, R)
-            thickness (int): 线条粗细
-            save_path (str): 若不为 None，则保存到该路径
+            image_path (str): path of the image
+            boxes (List or ndarray): [N, 4], one (x1, y1, x2, y2) per row
+            entities (List[str]): the label of each box
+            color (tuple): box colour (B, G, R)
+            thickness (int): line width
+            save_path (str): if not None, the image is saved here
         """
-        # 使用支持日文的字体（确保路径正确）
+        # a font with Japanese glyphs (check the path)
         font_path = "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf"
         font = ImageFont.truetype(font_path, 36)
 
-        # 读取图像（OpenCV读取 → RGB → PIL）
+        # read the image (OpenCV -> RGB -> PIL)
         image = cv2.imread(image_path)
         if image is None:
-            raise FileNotFoundError(f"无法读取图像: {image_path}")
+            raise FileNotFoundError(f"cannot read the image: {image_path}")
         image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         image_pil = Image.fromarray(image)
         draw = ImageDraw.Draw(image_pil)
 
         count = 0
-        # 框和文字
+        # boxes and labels
         for box in boxes:
             count += 1
             x1, y1, x2, y2 = map(int, box)
 
-            # ✅ 用 PIL 画框
-            for i in range(thickness):  # thicknessを表現
+            # draw the boxes with PIL
+            for i in range(thickness):  # repeat to get the line thickness
                 draw.rectangle([x1 - i, y1 - i, x2 + i, y2 + i], outline=color)
 
-        # 转回BGR保存
+        # back to BGR to save
         image_result = cv2.cvtColor(np.array(image_pil), cv2.COLOR_RGB2BGR)
         if save_path:
             cv2.imwrite(save_path, image_result)
     
     def draw_boxes_and_label_on_image(self, image_path, boxes, entities=[], color=(0, 255, 0), thickness=6, save_path=None, cropped=False):
         """
-        在图像上绘制多个 bounding box 和日文标签（使用 PIL 支持中文/日文字体）。
-        
+        Draws bounding boxes with Japanese labels on an image (PIL, for the Japanese font).
+
         Args:
-            image_path (str): 图像路径
-            boxes (List or ndarray): [N, 4]，每行为 (x1, y1, x2, y2)
-            entities (List[str]): 对应的标签文字
-            color (tuple): 框的颜色 (B, G, R)
-            thickness (int): 线条粗细
-            save_path (str): 若不为 None，则保存到该路径
+            image_path (str): path of the image
+            boxes (List or ndarray): [N, 4], one (x1, y1, x2, y2) per row
+            entities (List[str]): the label of each box
+            color (tuple): box colour (B, G, R)
+            thickness (int): line width
+            save_path (str): if not None, the image is saved here
         """
-        # 使用支持日文的字体（确保路径正确）
+        # a font with Japanese glyphs (check the path)
         font_path = "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf"
         font = ImageFont.truetype(font_path, 36)
 
-        # 读取图像（OpenCV读取 → RGB → PIL）
+        # read the image (OpenCV -> RGB -> PIL)
         image = cv2.imread(image_path)
         if image is None:
-            raise FileNotFoundError(f"无法读取图像: {image_path}")
+            raise FileNotFoundError(f"cannot read the image: {image_path}")
         image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         image_pil = Image.fromarray(image)
         draw = ImageDraw.Draw(image_pil)
@@ -88,18 +88,18 @@ class ResDrawer:
         flag = True
         count = 0
         
-        # 框和文字
+        # boxes and labels
         for box, label in zip(boxes, entities):
             count += 1
             if isinstance(label, int):
                 label = kanjize.number2kanji(label)
             x1, y1, x2, y2 = map(int, box)
 
-            # ✅ 用 PIL 画框
-            for i in range(thickness):  # thicknessを表現
+            # draw the boxes with PIL
+            for i in range(thickness):  # repeat to get the line thickness
                 draw.rectangle([x1 - i, y1 - i, x2 + i, y2 + i], outline=color)
                 
-            # 切割图像
+            # crop the image
             if cropped:
                 print("cropped.")
                 cropped_image = image[y1:y2, x1:x2]
@@ -107,21 +107,21 @@ class ResDrawer:
 
                 cv2.imwrite(self.save_path + "cropped_" + str(count) + ".jpg", cropped_image)
                 
-            # 用Pillow画文字背景（计算文字尺寸）
+            # text background, sized with Pillow
             text_width, text_height = draw.textsize(label, font=font)
             text_x = x1
             text_y = y1 - text_height - 4 if y1 - text_height - 4 > 0 else y1 + 4
 
             if flag:
-                # 标签背景
+                # label background
                 draw.rectangle(
                     [(text_x, text_y), (text_x + text_width, text_y + text_height)],
                     fill=(color[0], color[1], color[2])
                 )
-                # 写文字
+                # write the label
                 draw.text((text_x, text_y), label, font=font, fill=(255, 255, 255))
             else:
-                # 标签背景
+                # label background
                 draw.rectangle(
                     [(text_x - x1 + x2 - text_width, text_y), (text_x - x1 + x2, text_y + text_height)],
                     fill=(color[0], color[1], color[2])
@@ -130,7 +130,7 @@ class ResDrawer:
 
             flag = not flag
 
-        # 转回BGR保存
+        # back to BGR to save
         image_result = cv2.cvtColor(np.array(image_pil), cv2.COLOR_RGB2BGR)
         if save_path:
             cv2.imwrite(save_path, image_result)
@@ -144,7 +144,7 @@ class ResDrawer:
         self.draw_boxes_and_label_on_image(resource_filename, boxes=[], color=(255,0,0), save_path=self.save_path + id + ".jpg", cropped=True)
         
         
-        # 读取 xml（PASCAL VOC）
+        # read the xml (Pascal VOC)
         tree = ET.parse(anotation_filename)
         root = tree.getroot()
         
@@ -162,13 +162,13 @@ class ResDrawer:
             gt_boxes.append(box)
             gt_labels.append(label)
 
-        # 读取 npz（VinVL 风格）
+        # read the npz (VinVL format)
         npz = np.load(npz_filename)
         npz_boxes = npz['bounding_boxes']  # shape: (N, 4), format: x1, y1, x2, y2
         print("len:", len(npz_boxes))
         self.draw_boxes_and_label_on_image(resource_filename, entities=range(len(npz_boxes)), boxes=npz_boxes, color=(0,0,255), save_path=self.save_path + id + "_detected.jpg", cropped=True)
         
-        # 提取所有中括号内的内容
+        # take everything inside square brackets
         # Original
         matches = re.findall(r'\[.*?\]', GT)
         arrays = [ast.literal_eval(m) for m in matches]
@@ -177,7 +177,7 @@ class ResDrawer:
             for a in array:
                 boxes.append(npz_boxes[a])
                 
-        # 使用正则提取每个实体的第一个字段
+        # the first field of each entity, by regular expression
         # True
         entities = re.findall(r'\(([^,]+?)\s*,', GT)
         self.draw_boxes_and_label_on_image(resource_filename, entities=entities, boxes=boxes, color=(255,0,0), save_path=self.save_path + id + "_true.jpg")
@@ -190,7 +190,7 @@ class ResDrawer:
         for array in arrays:
             boxes.append(npz_boxes[array[0]])
             
-        # 使用正则提取每个实体的第一个字段
+        # the first field of each entity, by regular expression
         entities = re.findall(r'\(([^,]+?)\s*,', Pred)
         self.draw_boxes_and_label_on_image(resource_filename, entities=entities, boxes=boxes, color=(0,255,0), save_path=self.save_path + id + "_pred.jpg")
 

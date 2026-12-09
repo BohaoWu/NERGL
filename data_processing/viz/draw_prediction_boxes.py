@@ -3,23 +3,23 @@ import cv2
 import numpy as np
 
 def load_image(image_path: str) -> np.ndarray:
-    """读取图像文件"""
+    """Read an image file"""
     if not os.path.exists(image_path):
-        raise FileNotFoundError(f"图像文件不存在: {image_path}")
+        raise FileNotFoundError(f"image file not found: {image_path}")
     image = cv2.imread(image_path)
     if image is None:
-        raise ValueError(f"图像无法读取，可能是格式错误: {image_path}")
+        raise ValueError(f"cannot read the image, the format may be wrong: {image_path}")
     return image
 
 def load_predictions(npz_path: str):
-    """读取VinVL提取的预测框与标签"""
+    """Read the boxes and labels predicted by VinVL"""
     if not os.path.exists(npz_path):
-        raise FileNotFoundError(f"预测特征文件不存在: {npz_path}")
+        raise FileNotFoundError(f"feature file not found: {npz_path}")
     data = np.load(npz_path, allow_pickle=True)
     
     boxes = data.get('boxes')
     if boxes is None:
-        raise KeyError("'boxes' 不存在于 npz 文件中")
+        raise KeyError("'boxes' is not in the npz file")
 
     names = data.get('names')
     if names is None:
@@ -27,7 +27,7 @@ def load_predictions(npz_path: str):
     return boxes, names
 
 def draw_boxes_on_image(image: np.ndarray, boxes: np.ndarray, names: list[str]):
-    """在图像上绘制预测框和标签"""
+    """Draw the predicted boxes and labels on the image"""
     for i, box in enumerate(boxes):
         x1, y1, x2, y2 = map(int, box)
         label = str(names[i])
@@ -38,10 +38,10 @@ def draw_boxes_on_image(image: np.ndarray, boxes: np.ndarray, names: list[str]):
     return image
 
 def save_image(image: np.ndarray, output_path: str) -> None:
-    """保存处理后的图像到指定路径"""
+    """Save the image to the given path"""
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     cv2.imwrite(output_path, image)
-    print(f"[INFO] 图像保存成功: {output_path}")
+    print(f"[INFO] image saved: {output_path}")
 
 def main():
     image_path = 'images/NDL-107-00-045.jpg'

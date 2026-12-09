@@ -132,12 +132,12 @@ class GPTClient:
                     }
                 ]
             )
-            # 检查是否有内容
+            # check that the response has content
             if message.content and len(message.content) <= 0:
-                print("没有收到响应内容")
+                print("no content in the response")
    
         except Exception as e:
-            print(f"发生错误: {e}")
+            print(f"error: {e}")
         return message.content[0].text
     
     

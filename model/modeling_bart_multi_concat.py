@@ -366,8 +366,7 @@ class BartEncoder(nn.Module):
         x = F.dropout(x, p=self.dropout, training=self.training)
 
         
-        ############## 拼接图像 添加掩码
-        # import pdb;pdb.set_trace()
+        ############## concatenate the image features and add the mask
         img_feat_ = self.img_proj(image_feature)
         # img_feat = self.layernorm_image_feature(img_feat)
         img_feat = F.dropout(img_feat_, p=self.dropout, training=self.training)
@@ -867,7 +866,7 @@ class LearnedPositionalEmbedding(nn.Embedding):
         return super().forward(positions + self.offset)
 
 
-def LayerNorm(normalized_shape, eps=1e-5, elementwise_affine=True):  ### elementwise_affine 有参数,norm 之后加一个线性变换
+def LayerNorm(normalized_shape, eps=1e-5, elementwise_affine=True):  ### elementwise_affine: a learned affine transform after the norm
     if torch.cuda.is_available():
         try:
             from apex.normalization import FusedLayerNorm
@@ -965,13 +964,12 @@ class BartModel(PretrainedBartModel):
                 return_dict=return_dict,
             )
         # If the user passed a tuple for encoder_outputs, we wrap it in a BaseModelOuput when return_dict=False
-        elif return_dict and not isinstance(encoder_outputs, BaseModelOutput):    # 如果自己传encoder output
+        elif return_dict and not isinstance(encoder_outputs, BaseModelOutput):    # encoder outputs passed in by the caller
             encoder_outputs = BaseModelOutput(         
                 last_hidden_state=encoder_outputs[0],
                 hidden_states=encoder_outputs[1] if len(encoder_outputs) > 1 else None,
                 attentions=encoder_outputs[2] if len(encoder_outputs) > 2 else None,
-            )                                                       #! 进行何种处理？？
-        #import pdb;pdb.set_trace()
+            )
         # decoder outputs consists of (dec_features, layer_state, dec_hidden, dec_attn)
         decoder_outputs = self.decoder(
             decoder_input_ids,

@@ -14,7 +14,7 @@ class Seq2SeqSpanMetric(MetricBase):
         super(Seq2SeqSpanMetric, self).__init__()
         self.eos_token_id = eos_token_id
         self.num_labels = num_labels
-        self.word_start_index = num_labels+2  # +2是由于有前面有两个特殊符号，sos和eos
+        self.word_start_index = num_labels+2  # +2 for the two special tokens, sos and eos
         self.box_num = box_num
         # target id of <<uncovered region>> (UNCOVERED_TAG=1), or None. The tag claims the entity is
         # depicted without choosing a candidate, so it gets the region box_num+2, which matches no gold
@@ -31,7 +31,7 @@ class Seq2SeqSpanMetric(MetricBase):
         self.tc = 0
         self.sc = 0
         self.sp = 0
-        self.target_type = target_type  # 如果是span的话，必须是偶数的span，否则是非法的
+        self.target_type = target_type  # for span, the number of positions must be even
         self.print_mode = print_mode
         
         self.pre_labels = []
@@ -41,10 +41,10 @@ class Seq2SeqSpanMetric(MetricBase):
         self.labels = []
     
     def create_label_seq(self, true_seq, pre_seq, seq_len):
-        """文字ベースでラベルのlistを作成"""
-        # "O"のラベルで初期化したラベルのlistを作成する
+        """Build the list of labels per character"""
+        # a list of labels, all "O" at first
         labels = ["O"] * seq_len
-        for i in true_seq: # 各固有表現を処理する
+        for i in true_seq: # each named entity
             for j in range(len(i[:-2])):
                 labels[j] = i[-1]
         self.true_labels += labels
@@ -53,13 +53,13 @@ class Seq2SeqSpanMetric(MetricBase):
     def evaluate(self, target_span, pred, tgt_tokens, region_pred,region_label,cover_flag,src_seq_len,predict_mode = False):
        
         region_pred = region_pred[:,1:,:].tolist()
-        bbox_num = region_label.size(-1) -1  ## -1维度的最后一个item 0/1 表示 是否有region
+        bbox_num = region_label.size(-1) -1  ## the last item of the last dimension, 0/1, says whether there is a region
 
         self.total += pred.size(0)
         pred_eos_index = pred.flip(dims=[1]).eq(self.eos_token_id).cumsum(dim=1).long()
         target_eos_index = tgt_tokens.flip(dims=[1]).eq(self.eos_token_id).cumsum(dim=1).long()
 
-        pred = pred[:, 1:]  # 去掉</s>
+        pred = pred[:, 1:]  # drop </s>
         tgt_tokens = tgt_tokens[:, 1:]
         pred_seq_len = pred_eos_index.flip(dims=[1]).eq(pred_eos_index[:, -1:]).sum(dim=1) # bsz
         pred_seq_len = (pred_seq_len - 2).tolist()
@@ -69,7 +69,7 @@ class Seq2SeqSpanMetric(MetricBase):
         batch_pred_pairs =[]
         batch_target_pairs =[]
         for i, (true_seq, pred_seq, seq_len) in enumerate(zip(target_span, pred.tolist(), src_seq_len)):
-            if not isinstance(true_seq,list):  ####!!! 有的过来是array 有的过来是list
+            if not isinstance(true_seq,list):  ## some arrive as arrays, some as lists
                 true_seq = true_seq.tolist()
             em = 0
             pred_seq = pred_seq[:pred_seq_len[i]]
@@ -82,13 +82,13 @@ class Seq2SeqSpanMetric(MetricBase):
             if len(pred_seq):
                 k = 0
                 while k < len(pred_seq)-2:
-                    if pred_seq[k]<self.word_start_index: # 是类别预测
-                        if len(cur_pair) > 0:  # 之前有index 预测，且为升序，则添加pair
+                    if pred_seq[k]<self.word_start_index: # a class prediction
+                        if len(cur_pair) > 0:  # a pair of positions came before, in ascending order: add it
                             if all([cur_pair[i]<cur_pair[i+1] for i in range(len(cur_pair)-1)]):
                                 
-                                if pred_seq[k] == 2: ## 相关
+                                if pred_seq[k] == 2: ## depicted
                                     all_pairs[tuple(cur_pair)] = [region_pred[i][k+REGION_OFFSET],[pred_seq[k+1]]] 
-                                elif pred_seq[k] == 3: ## 不相关
+                                elif pred_seq[k] == 3: ## not depicted
                                     all_pairs[tuple(cur_pair)] = [[bbox_num],[pred_seq[k+1]]] 
                                 elif pred_seq[k] == self.uncovered_tag_id:  ## depicted, no candidate
                                     all_pairs[tuple(cur_pair)] = [[bbox_num+2],[pred_seq[k+1]]]
@@ -97,16 +97,16 @@ class Seq2SeqSpanMetric(MetricBase):
                                     pass
                         cur_pair = []
                         k = k+2
-                    else: # 记录当前 pair 的index 预测
+                    else: # record the position of the current pair
                         cur_pair.append(pred_seq[k])
                         k= k+1
                 if len(cur_pair) > 0:
                     if all([cur_pair[i]<cur_pair[i+1] for i in range(len(cur_pair)-1)]):
                         
                         if pred_seq[k] == 2:
-                            all_pairs[tuple(cur_pair)] = [region_pred[i][k+REGION_OFFSET],[pred_seq[k+1]]]  ## 相关
+                            all_pairs[tuple(cur_pair)] = [region_pred[i][k+REGION_OFFSET],[pred_seq[k+1]]]  ## depicted
                         elif pred_seq[k] == 3:
-                            all_pairs[tuple(cur_pair)] = [[bbox_num],[pred_seq[k+1]]]   ## 不相关
+                            all_pairs[tuple(cur_pair)] = [[bbox_num],[pred_seq[k+1]]]   ## not depicted
                         elif pred_seq[k] == self.uncovered_tag_id:  ## depicted, no candidate
                             all_pairs[tuple(cur_pair)] = [[bbox_num+2],[pred_seq[k+1]]]
                         else:
@@ -119,16 +119,16 @@ class Seq2SeqSpanMetric(MetricBase):
                
                 if cover_flag[i][e] == 0: ## not cover
                     true_region =[bbox_num+1]
-                elif cover_flag[i][e] == 2: ## 不相关
+                elif cover_flag[i][e] == 2: ## not depicted
                     if region_label[i][e][-1] == 1 : ## no region
                         true_region = [bbox_num]
                     else:
-                        import pdb;pdb.set_trace()
-                elif cover_flag[i][e] == 1:  ## 相关
+                        raise ValueError(f"sample {i}, entity {e}: not depicted (cover_flag 2) but its region label is not 'no region'")
+                elif cover_flag[i][e] == 1:  ## depicted
                     if region_label[i][e][-1] == 0 :
                         true_region = region_label[i][e].nonzero().squeeze(1).tolist()
                     else:
-                        import pdb;pdb.set_trace()
+                        raise ValueError(f"sample {i}, entity {e}: covered (cover_flag 1) but its region label is 'no region'")
                 
                 text_span = true_seq[e][:-2]
                 entity_type = true_seq[e][-1]

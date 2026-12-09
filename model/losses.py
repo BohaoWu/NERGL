@@ -11,9 +11,9 @@ import torch
 
 def get_loss(tgt_tokens, tgt_seq_len, pred, region_pred,region_label,use_kl = True):
     
-    tgt_seq_len = tgt_seq_len - 1  ### 不算开始符号
+    tgt_seq_len = tgt_seq_len - 1  ### the start token is not counted
     mask = seq_len_to_mask(tgt_seq_len, max_len=tgt_tokens.size(1) - 1).eq(0)
-    tgt_tokens = tgt_tokens[:, 1:].masked_fill(mask, -100)   ### 处理之后没有开始0，[  57,   58,   59,   60,    2,    1, -100, -100]
+    tgt_tokens = tgt_tokens[:, 1:].masked_fill(mask, -100)   ### without the start token 0, e.g. [57, 58, 59, 60, 2, 1, -100, -100]
     loss = F.cross_entropy(target=tgt_tokens, input=pred.transpose(1, 2))
 
    

@@ -6,25 +6,26 @@ from copy import deepcopy
 
 class FitlogCallback(Callback):
     r"""
-    该callback可将loss和progress写入到fitlog中; 如果Trainer有dev的数据，将自动把dev的结果写入到log中; 同时还支持传入
-    一个(或多个)test数据集进行测试(只有在trainer具有dev时才能使用)，每次在dev上evaluate之后会在这些数据集上验证一下。
-    并将验证结果写入到fitlog中。这些数据集的结果是根据dev上最好的结果报道的，即如果dev在第3个epoch取得了最佳，则
-    fitlog中记录的关于这些数据集的结果就是来自第三个epoch的结果。
+    Writes the loss and the progress to fitlog. If the Trainer has dev data, the dev results are
+    written as well. One or more test sets can also be passed (only when the Trainer has dev data);
+    they are evaluated after each evaluation on dev, and their results are written to fitlog. The
+    results reported for them are those of the epoch with the best dev result: if dev is best in
+    epoch 3, the results logged for these sets come from epoch 3.
     """
 
     def __init__(self, data=None, tester=None, log_loss_every=0, verbose=1, log_exception=True,
                  raise_threshold=0, better_dev_eval=True, eval_begin_epoch=-1):
         r"""
 
-        :param ~fastNLP.DataSet,Dict[~fastNLP.DataSet] data: 传入DataSet对象，会使用多个Trainer中的metric对数据进行验证。如果需要
-            传入多个DataSet请通过dict的方式传入，dict的key将作为对应dataset的name传递给fitlog。data的结果的名称以'data'开头。
-        :param ~fastNLP.Tester,Dict[~fastNLP.Tester] tester: Tester对象，将在on_valid_end时调用。tester的结果的名称以'tester'开头
-        :param int log_loss_every: 多少个step记录一次loss(记录的是这几个batch的loss平均值)，如果数据集较大建议将该值设置得
-            大一些，不然会导致log文件巨大。默认为0, 即不要记录loss。
-        :param int verbose: 是否在终端打印evaluation的结果，0不打印。
-        :param bool log_exception: fitlog是否记录发生的exception信息
-        :param float raise_threshold: 如果metric值低于这个就会raise exception
-        :param bool better_dev_eval: 仅当dev取得更好的结果才做evaluate
+        :param ~fastNLP.DataSet,Dict[~fastNLP.DataSet] data: DataSet(s) evaluated with the metrics of the
+            Trainer. Pass several as a dict; each key is the name passed to fitlog. Their result names start with 'data'.
+        :param ~fastNLP.Tester,Dict[~fastNLP.Tester] tester: Tester(s) called in on_valid_end. Their result names start with 'tester'.
+        :param int log_loss_every: log the mean loss every this many steps. Use a larger value for a large
+            dataset, or the log file grows very large. 0, the default, does not log the loss.
+        :param int verbose: print the evaluation results to the terminal; 0 does not print.
+        :param bool log_exception: log exceptions to fitlog
+        :param float raise_threshold: raise an exception if the metric falls below this value
+        :param bool better_dev_eval: evaluate only when the dev result improves
         """
         super().__init__()
         self.datasets = {}
@@ -155,13 +156,13 @@ class FitlogCallback(Callback):
 
 
 def _check_eval_results(metrics, metric_key=None):
-    # metrics: tester返回的结果
-    # metric_key: 一个用来做筛选的指标，来自Trainer的初始化
+    # metrics: the result returned by the tester
+    # metric_key: the metric used for selection, set when the Trainer is created
     if isinstance(metrics, tuple):
         loss, metrics = metrics
 
     if isinstance(metrics, dict):
-        metric_dict = list(metrics.values())[0]  # 取第一个metric
+        metric_dict = list(metrics.values())[0]  # take the first metric
 
         if metric_key is None:
             indicator_val, indicator = list(metric_dict.values())[0], list(metric_dict.keys())[0]
@@ -183,16 +184,16 @@ class WarmupCallback(FWarmupCallback):
     def __init__(self, warmup=0.1, schedule='constant'):
         """
 
-        :param int,float warmup: 如果warmup为int，则在该step之前，learning rate根据schedule的策略变化; 如果warmup为float，
-            如0.1, 则前10%的step是按照schedule策略调整learning rate。
-        :param str schedule: 以哪种方式调整。
-            linear: 前warmup的step上升到指定的learning rate(从Trainer中的optimizer处获取的), 后warmup的step下降到0；
-            constant前warmup的step上升到指定learning rate，后面的step保持learning rate.
+        :param int,float warmup: an int is the number of warmup steps; a float such as 0.1 is the share
+            of the steps (here the first 10%) during which the learning rate follows the warmup schedule.
+        :param str schedule: how the learning rate changes.
+            linear: rises to the learning rate of the optimizer of the Trainer during warmup, then falls to 0;
+            constant: rises to that learning rate during warmup, then stays there.
         """
         super().__init__()
         self.warmup = max(warmup, 0.)
 
-        self.initial_lrs = []  # 存放param_group的learning rate
+        self.initial_lrs = []  # the learning rate of each param_group
         if schedule == 'constant':
             self.get_lr = self._get_constant_lr
         elif schedule == 'linear':
@@ -206,14 +207,3 @@ class WarmupCallback(FWarmupCallback):
         if progress<self.warmup:
             return progress/self.warmup
         return max((math.sqrt(progress) - 1.) / (math.sqrt(self.warmup) - 1.), 0.)
-
-
-class OutputIndiceCallback(Callback):
-    def __init__(self):
-        super().__init__()
-
-    def on_batch_begin(self, batch_x, batch_y, indices):
-        self.indices = indices
-
-    def on_exception(self, exception):
-        print(self.indices)

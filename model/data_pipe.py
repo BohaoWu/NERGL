@@ -58,15 +58,15 @@ class BartNERPipe(Pipe):
         :param tokenizer:
         :param dataset_name:
         :param target_type:
-            word: 生成word的start; #仅支持
-            bpe: 生成所有的bpe
-            span: 每一段按照start end生成
-            span_bpe: 每一段都是start的所有bpe，end的所有bpe
+            word: generate the start of each word (the only type supported)
+            bpe: generate every bpe
+            span: generate the start and the end of each span
+            span_bpe: generate every bpe of the start and of the end of each span
         """
         super().__init__()
         
         
-        self.image_feature_path=image_feature_path  # vinvl 使用
+        self.image_feature_path=image_feature_path  # VinVL features
         self.image_annotation_path = image_annotation_path
         
         self.max_bbox= max_bbox  
@@ -106,7 +106,7 @@ class BartNERPipe(Pipe):
         mapping ={}
          
         ## targt-region relation
-        mapping['0'] ='<<which region>>'  ## 取自 region_label 的最后一个item,相关是0 不相关是1
+        mapping['0'] ='<<which region>>'  ## from the last item of region_label: 0 if the entity has a region, 1 if not
         mapping['1'] ='<<no region>>'
         
         
@@ -131,8 +131,8 @@ class BartNERPipe(Pipe):
         if hasattr(self.tokenizer, 'unique_no_split_tokens'):
             self.tokenizer.unique_no_split_tokens = self.tokenizer.unique_no_split_tokens + sorted_add_tokens
         self.tokenizer.add_tokens(sorted_add_tokens)
-        self.mapping2id = {}  # 给定转换后的tag，输出的是在tokenizer中的id，用来初始化表示
-        self.mapping2targetid = {}  # 给定原始tag，输出对应的数字
+        self.mapping2id = {}  # tag after conversion -> its id in the tokenizer, used to initialise the embedding
+        self.mapping2targetid = {}  # original tag -> its target id
 
         for key, value in self.mapping.items():
             key_id = self.tokenizer.convert_tokens_to_ids(self.tokenizer.tokenize(value))
@@ -164,7 +164,7 @@ class BartNERPipe(Pipe):
     def get_tokens_from_words(self, words):
         # get tokens from words
         word_bpes = [[self.tokenizer.bos_token_id]]
-        first = []  # 用来取每个word第一个bpe
+        first = []  # index of the first bpe of each word
         cur_bpe_len = 1
         for word in words:
             bpes = title_seg.unit_bpes(word, self.tokenizer)   # tokenize + ids for a character
@@ -177,14 +177,14 @@ class BartNERPipe(Pipe):
 
         lens = list(map(len, word_bpes))
         cum_lens = np.cumsum(lens).tolist()
-        first = list(range(cum_lens[-1]))  ## first 只掩码sentence内部的
+        first = list(range(cum_lens[-1]))  ## first covers only the positions inside the title
 
         return word_bpes, first, cum_lens, lens
     
     def get_tokens_from_rag_words(self, words):
         # get tokens from words
         word_bpes = [[self.tokenizer.bos_token_id]]
-        first = []  # 用来取每个word第一个bpe
+        first = []  # index of the first bpe of each word
         cur_bpe_len = 1
         matches = re.findall(r'「([^「」]+) ([^「」 ]+)」', words)   # the type is the last word of one 「…」
         for word, ner_category in matches:
@@ -199,7 +199,7 @@ class BartNERPipe(Pipe):
 
         lens = list(map(len, word_bpes))
         cum_lens = np.cumsum(lens).tolist()
-        first = list(range(cum_lens[-1]))  ## first 只掩码sentence内部的
+        first = list(range(cum_lens[-1]))  ## first covers only the positions inside the title
 
         return word_bpes, first, cum_lens, lens
 
@@ -207,7 +207,7 @@ class BartNERPipe(Pipe):
         
         self.add_tags_to_special_tokens(data_bundle)  
 
-        # 转换tag
+        # convert the tags
         target_shift = len(self.mapping) + 2  
 
         def prepare_target(ins):
@@ -280,20 +280,20 @@ class BartNERPipe(Pipe):
                 assert len(names) > 0, img_id
                 IoUs=(torchvision.ops.box_iou(torch.tensor(gt_boxes),torch.tensor(image_boxes))).numpy() #[x,4],[16,4]  ->[x,16]
                 
-                for i,nn in enumerate(names):  ## 对于每个标注框
+                for i,nn in enumerate(names):  ## for each annotated box
                     cur_iou = IoUs[i]
-                    # if max(cur_iou) < data_processing.config.cur_iou_score_thresh: ## object detector 没有检测到
-                    if max(cur_iou) < config.cur_iou_score_thresh: ## object detector 没有检测到
-                        self.not_cover +=1  ## ps: not_cover 这个数量是针对每个标注框的，不是每个实体的。
-                        if nn not in aspect_ious_dic: ## 首次出现这个name，赋 -1；如果之前已经有这个name的记录，此处都不再关注
+                    ## no proposal reaches the IoU threshold
+                    if max(cur_iou) < config.cur_iou_score_thresh: ## no proposal reaches the IoU threshold
+                        self.not_cover +=1  ## note: not_cover counts boxes, not entities
+                        if nn not in aspect_ious_dic: ## first box of this name: -1; a name seen before is not changed here
                             aspect_ious_dic[nn] = np.array([-1])  
                     else:
                         self.covered +=1
-                        if nn in aspect_ious_dic:  ## 如果一个aspect对应多个标注框，更新iou
+                        if nn in aspect_ious_dic:  ## the entity has several boxes: update the IoU
                             last_iou = aspect_ious_dic[nn]
                             if last_iou[0] == -1:  
-                                aspect_ious_dic[nn] = cur_iou ## 直接赋当前iou
-                            else: ## 该aspect有多个标注框，且多个框被检测到
+                                aspect_ious_dic[nn] = cur_iou ## take the current IoU
+                            else: ## the entity has several boxes and more than one is covered
                                 final_iou = np.array([max(last_iou[i],cur_iou[i]) for i in range(len(last_iou))])
                                 aspect_ious_dic[nn] = final_iou
                         else:
@@ -304,13 +304,13 @@ class BartNERPipe(Pipe):
             
            
             region_label = []
-            cover_flag = []  ## 0:entity-region 相关，但 detector 没有检测到 ；1: entity-region 相关，且检测到；2:entity-region 不相关
+            cover_flag = []  ## 0: the entity is depicted, but no proposal covers it; 1: depicted and covered; 2: not depicted
             entities = ins['entities']  # [[ent1, ent2,], [ent1, ent2]]
             for i,e in enumerate(entities):
                 e = ins['entity_names'][i]   # the characters of the entity, also with TITLE_SEG
                 if e in aspect_ious_dic:
                     ori_ious = aspect_ious_dic[e]
-                    ### 处理notcover
+                    ### the entity is not covered
                     if ori_ious[0] == -1:
                         # The entity is annotated with a box, but no proposal reaches the
                         # IoU threshold. The relation is labelled "no region", which the
@@ -324,7 +324,7 @@ class BartNERPipe(Pipe):
                         # is correct.
                         average_iou = 0.
                         region_label.append(np.array([average_iou]*self.max_bbox + [1.]))
-                        cover_flag.append(np.array([0])) ## 按照相关评估 ## 
+                        cover_flag.append(np.array([0])) ## scored as depicted
                     else:
                         keeped_ious = np.array([iou if iou >0.5 else 0 for iou in ori_ious])
                         norm_iou = keeped_ious / float(sum(keeped_ious))
@@ -336,7 +336,7 @@ class BartNERPipe(Pipe):
                     region_label.append(np.array([average_iou]*self.max_bbox + [1.]))  
                     cover_flag.append(np.array([2]))
             
-            ## 全 O 是 [], 会报错，先pad一个
+            ## a title with only O tags gives [], which fails; pad one row first
             if len(region_label) ==0:
                 region_label.append(np.array([0.]*(self.max_bbox +1)))
             if len(cover_flag) ==0:
@@ -365,9 +365,9 @@ class BartNERPipe(Pipe):
                         cur_pair_.append(cum_lens[end]-1)  # it is more reasonable to use ``cur_pair_.append(cum_lens[end-1])``
                     elif self.target_type == 'span_bpe':
                         cur_pair_.extend(
-                            list(range(cum_lens[start], cum_lens[start + 1])))  # 由于cum_lens是[1, 3...]即第0位其实就是cls之后的了
+                            list(range(cum_lens[start], cum_lens[start + 1])))  # cum_lens is [1, 3, ...], so position 0 is the first one after cls
                         cur_pair_.extend(
-                            list(range(cum_lens[end - 1], cum_lens[end])))  # 由于cum_lens是[1, 3...]即第0位其实就是cls之后的了
+                            list(range(cum_lens[end - 1], cum_lens[end])))  # cum_lens is [1, 3, ...], so position 0 is the first one after cls
                     elif self.target_type == 'bpe':
                         cur_pair_.extend(list(range(cum_lens[start], cum_lens[end])))
                     else:
@@ -387,13 +387,13 @@ class BartNERPipe(Pipe):
                 if config.uncovered_tag and int(cover_flag[idx][0]) == 0:
                     relation = '2'   # depicted, but no candidate region reaches the IoU threshold
                 cur_pair.append(self.mapping2targetid[relation] +2)  ##  entity-region relation
-                cur_pair.append(self.mapping2targetid[tag] + 2)  # 加2是由于有shift 
+                cur_pair.append(self.mapping2targetid[tag] + 2)  # +2 for the shift
                 ### ↑ [span, <<which region>>(+Linear), type] / [span, <<no region>>, type]                
                 
                 pairs.append([p for p in cur_pair])
                 
             target.extend(list(chain(*pairs)))
-            target.append(1)  # 特殊的eos
+            target.append(1)  # the eos token
 
             word_bpes = list(chain(*word_bpes))
             rag_word_bpes = list(chain(*rag_word_bpes))
@@ -412,7 +412,7 @@ class BartNERPipe(Pipe):
         data_bundle.set_ignore_type('target_span', 'entities')
         data_bundle.set_ignore_type('image_tag')
         data_bundle.set_ignore_type('region_label', 'cover_flag')
-        data_bundle.set_pad_val('tgt_tokens', 1)  # 设置为eos所在的id
+        data_bundle.set_pad_val('tgt_tokens', 1)  # the id of eos
         data_bundle.set_pad_val('src_tokens', self.tokenizer.pad_token_id)
 
         data_bundle.apply_field(lambda x: len(x), field_name='src_tokens', new_field_name='src_seq_len')
@@ -438,7 +438,7 @@ class BartNERPipe(Pipe):
 
     def process_from_file(self, paths, demo=False) -> DataBundle:
         
-        # 读取数据
+        # read the data
         if isinstance(paths, str):
             path = paths
         else:
@@ -473,7 +473,6 @@ class TwitterNer(ConllLoader):
         for line in f:
             if len(line)==0 or line.startswith('-DOCSTART') or line[0]=="\n":
                 if len(raw_data) > 0:
-                    #import pdb;pdb.set_trace()
                     data.append((raw_data,target, coarse_target))
                     raw_data = []
                     target = []
@@ -502,9 +501,9 @@ class TwitterNer(ConllLoader):
         cut_total = span_total = unit_total = 0
         for raw_words, target, coarse_target in data:
             img_id = raw_words[0][6:]
-            raw_words = raw_words[1:]  #去除第一个token raw_words[0]='IMGID:XXX
-            target = iob2(target)      #同上
-            spans = _bio_tag_to_spans(target)  #Example:('person_other', (8, 10))  #从0开始
+            raw_words = raw_words[1:]  # drop the first token, raw_words[0] = 'IMGID:...'
+            target = iob2(target)      # the same
+            spans = _bio_tag_to_spans(target)  # e.g. ('person_other', (8, 10)), counted from 0
             coarse_target = iob2(coarse_target)
             # the characters of each entity, which name its boxes in the xml annotation
             entity_names = [''.join(raw_words[start:end]) for _tag, (start, end) in spans]

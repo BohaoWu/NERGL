@@ -189,7 +189,7 @@ def load_checkpoint(path, model, optimizer=None):
 
 def Training(args, train_idx, train_data, model, device, optimizer):
     
-    train_sampler = BucketSampler(seq_len_field_name='src_seq_len',batch_size=args.batch_size)   # 带Bucket的 Random Sampler. 可以随机地取出长度相似的元素
+    train_sampler = BucketSampler(seq_len_field_name='src_seq_len',batch_size=args.batch_size)   # random sampler that draws items of similar length together
     train_data_iterator = DataSetIter(train_data, batch_size=args.batch_size, sampler=train_sampler)
     
     train_loss = 0.
